@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>OFZ Yield Curve Desk — Панель управления</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 20px; }
+        .container { max-width: 1440px; margin: 0 auto; }
+        .topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
+        .grid-2 { display: grid; grid-template-columns: 2fr 1fr; gap: 20px; margin-bottom: 20px; }
+        .card { background: #1e293b; border-radius: 8px; padding: 18px; }
+        h1, h2 { margin-top: 0; font-size: 18px; color: #38bdf8; }
+        .kpi-row { display: flex; gap: 24px; margin-bottom: 16px; }
+        .kpi { background: #0f172a; padding: 12px 16px; border-radius: 6px; min-width: 160px; }
+        .kpi-label { font-size: 12px; color: #94a3b8; }
+        .kpi-val { font-size: 20px; font-weight: 700; color: #f8fafc; margin-top: 4px; }
+        table { width: 100%; border-collapse: collapse; font-size: 13px; }
+        th, td { padding: 8px 10px; text-align: right; border-bottom: 1px solid #334155; }
+        th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
+        th { color: #94a3b8; font-weight: 600; }
+        .pos { color: #4ade80; }
+        .neg { color: #f87171; }
+        input[type="text"], input[type="number"] { background: #0f172a; border: 1px solid #334155; color: #f8fafc; padding: 6px 10px; border-radius: 4px; width: 100%; box-sizing: border-box; margin-top: 4px; }
+        .form-group { margin-bottom: 12px; font-size: 13px; }
+        .btn { background: #0284c7; color: #fff; border: none; padding: 9px 16px; border-radius: 5px; cursor: pointer; font-weight: 600; }
+        .btn:hover { background: #0369a1; }
+        .btn-green { background: #16a34a; }
+        .btn-green:hover { background: #15803d; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <div class="topbar">
+        <h1>OFZ Yield Curve &amp; Roll-Down Desk (T-Invest Sandbox)</h1>
+        <form method="post" action="{% url 'ofz_run_cycle' %}">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-green">Пересчитать кривую и выполнить цикл</button>
+        </form>
+    </div>
+
+    <div class="kpi-row">
+        <div class="kpi">
+            <div class="kpi-label">Общая стоимость портфеля</div>
+            <div class="kpi-val">{{ total_equity|floatformat:2 }} ₽</div>
+        </div>
+        <div class="kpi">
+            <div class="kpi-label">Свободный остаток (RUB)</div>
+            <div class="kpi-val">{{ cash_balance|floatformat:2 }} ₽</div>
+        </div>
+        <div class="kpi">
+            <div class="kpi-label">RMSE фитинга кривой</div>
+            <div class="kpi-val">{% if latest_snap %}{{ latest_snap.rmse_bps|floatformat:1 }} б.п.{% else %}—{% endif %}</div>
+        </div>
+        <div class="kpi">
+            <div class="kpi-label">Дата расчётов (T+1)</div>
+            <div class="kpi-val">{% if latest_snap %}{{ latest_snap.settle_date }}{% else %}—{% endif %}</div>
+        </div>
+    </div>
+
+    <div class="grid-2">
+        <div class="card">
+            <h2>Спотовая бескупонная кривая (ZCYC) и Мгновенная форвардная кривая</h2>
+            <canvas id="curveChart" style="width: 100%; height: 280px;"></canvas>
+        </div>
+
+        <div class="card">
+            <h2>Параметры робота и коннектора Т-Банка</h2>
+            <form method="post" action="{% url 'ofz_update_config' %}">
+                {% csrf_token %}
+                <div class="form-group">
+                    <label>Sandbox Token (T-Invest API):</label>
+                    <input type="text" name="tbank_token" value="{{ cfg.tbank_token }}" placeholder="Вставьте токен песочницы">
+                </div>
+                <div class="form-group">
+                    <label>Горизонт удержания (дней):</label>
+                    <input type="number" name="horizon_days" value="{{ cfg.horizon_days }}">
+                </div>
+                <div class="form-group">
+                    <label>Количество выпусков в портфеле:</label>
+                    <input type="number" name="target_positions_count" value="{{ cfg.target_positions_count }}">
+                </div>
+                <div class="form-group">
+                    <label>Порог ротации (преимущество в б.п.):</label>
+                    <input type="number" step="1" name="min_advantage_bps" value="{{ cfg.min_advantage_bps }}">
+                </div>
+                <div class="form-group">
+                    <label><input type="checkbox" name="is_active" {% if cfg.is_active %}checked{% endif %}> Автоматическая торговля в песочнице</label>
+                </div>
+                <button type="submit" class="btn">Сохранить настройки</button>
+            </form>
+        </div>
+    </div>
+
+    <div class="card" style="margin-bottom: 20px;">
+        <h2>Текущие позиции портфеля</h2>
+        <table>
+            <thead>
+                <tr>
+                    <th>Тикер</th>
+                    <th>Выпуск</th>
+                    <th>Лотов</th>
+                    <th>Цена BID</th>
+                    <th>YTM (BID)</th>
+                    <th>Ожид. дох-ть (ExpRet)</th>
+                    <th>Оценка (с НКД)</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for p in positions %}
+                <tr>
+                    <td><strong>{{ p.secid }}</strong></td>
+                    <td>{{ p.shortname }}</td>
+                    <td>{{ p.lots }}</td>
+                    <td>{{ p.bid_pct|floatformat:2 }}%</td>
+                    <td>{{ p.ytm_bid_pct|floatformat:2 }}%</td>
+                    <td class="pos">{{ p.exp_ret_pct|floatformat:2 }}%</td>
+                    <td>{{ p.market_val|floatformat:2 }} ₽</td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="7" style="text-align: center; color: #94a3b8;">Открытых позиций пока нет</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+
+    <div class="card" style="margin-bottom: 20px;">
+        <h2>Карта выпусков ОФЗ-ПД (ранжирование по Carry + Roll-Down)</h2>
+        <table>
+            <thead>
+                <tr>
+                    <th>Тикер</th>
+                    <th>Выпуск</th>
+                    <th>Погашение</th>
+                    <th>D_mod</th>
+                    <th>ASK %</th>
+                    <th>YTM (ASK)</th>
+                    <th>ZCYC</th>
+                    <th>Forward</th>
+                    <th>Mispr (б.п.)</th>
+                    <th>Roll-Down</th>
+                    <th>Спред (б.п.)</th>
+                    <th>ExpRet</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for q in quotes %}
+                <tr>
+                    <td><strong>{{ q.secid }}</strong></td>
+                    <td>{{ q.shortname }}</td>
+                    <td>{{ q.matdate }}</td>
+                    <td>{{ q.mod_duration|floatformat:2 }}</td>
+                    <td>{{ q.offer_pct|floatformat:2 }}%</td>
+                    <td>{{ q.ytm_offer|floatformat:4 }}</td>
+                    <td>{{ q.spot_zcyc|floatformat:4 }}</td>
+                    <td>{{ q.forward_rate|floatformat:4 }}</td>
+                    <td class="{% if q.mispricing_bps > 0 %}pos{% else %}neg{% endif %}">{{ q.mispricing_bps|floatformat:1 }}</td>
+                    <td class="{% if q.roll_down_annual_pct > 0 %}pos{% else %}neg{% endif %}">{{ q.roll_down_annual_pct|floatformat:2 }}%</td>
+                    <td>{{ q.spread_bps|floatformat:1 }}</td>
+                    <td><strong>{{ q.total_exp_ret_pct|floatformat:2 }}%</strong></td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="12" style="text-align: center; color: #94a3b8;">Нажмите «Пересчитать кривую», чтобы загрузить выпуски ОФЗ</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+
+    <div class="card">
+        <h2>Журнал транзакций (Ledger)</h2>
+        <table>
+            <thead>
+                <tr>
+                    <th>Время</th>
+                    <th>Тикер</th>
+                    <th>Операция</th>
+                    <th>Лоты</th>
+                    <th>Цена %</th>
+                    <th>НКД</th>
+                    <th>Движение кэша</th>
+                    <th>Основание</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for tx in transactions %}
+                <tr>
+                    <td>{{ tx.created_at|date:"d.m H:i" }}</td>
+                    <td>{{ tx.secid }}</td>
+                    <td>{{ tx.get_side_display }}</td>
+                    <td>{{ tx.lots_delta }}</td>
+                    <td>{{ tx.clean_price_pct|floatformat:2 }}%</td>
+                    <td>{{ tx.accrued_rub|floatformat:2 }} ₽</td>
+                    <td class="{% if tx.cash_delta_rub > 0 %}pos{% else %}neg{% endif %}">{{ tx.cash_delta_rub|floatformat:2 }} ₽</td>
+                    <td style="text-align: left;">{{ tx.reason }}</td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="8" style="text-align: center; color: #94a3b8;">Операций пока нет</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+{{ curve_chart_json|json_script:"curve-chart-data" }}
+<script>
+(function() {
+    const dataEl = document.getElementById('curve-chart-data');
+    if (!dataEl) return;
+    const rawData = JSON.parse(dataEl.textContent);
+    const canvas = document.getElementById('curveChart');
+    if (!canvas || !rawData.tenors || rawData.tenors.length === 0) return;
+
+    const ctx = canvas.getContext('2d');
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    canvas.width = rect.width * dpr;
+    canvas.height = 280 * dpr;
+    ctx.scale(dpr, dpr);
+
+    const W = rect.width;
+    const H = 280;
+    const pad = { top: 28, right: 20, bottom: 32, left: 48 };
+    const plotW = W - pad.left - pad.right;
+    const plotH = H - pad.top - pad.bottom;
+
+    const allY = rawData.spot.concat(rawData.forward);
+    const minY = Math.floor(Math.min.apply(null, allY) * 2) / 2 - 0.25;
+    const maxY = Math.ceil(Math.max.apply(null, allY) * 2) / 2 + 0.25;
+    const minX = rawData.tenors.at(0);
+    const maxX = rawData.tenors.at(-1);
+
+    const toX = (t) => pad.left + ((t - minX) / (maxX - minX || 1)) * plotW;
+    const toY = (v) => pad.top + plotH - ((v - minY) / (maxY - minY || 1)) * plotH;
+
+    ctx.strokeStyle = '#334155';
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '11px sans-serif';
+    ctx.lineWidth = 1;
+
+    const stepsY = 5;
+    for (let i = 0; i <= stepsY; i++) {
+        const val = minY + (i / stepsY) * (maxY - minY);
+        const y = toY(val);
+        ctx.beginPath();
+        ctx.moveTo(pad.left, y);
+        ctx.lineTo(W - pad.right, y);
+        ctx.stroke();
+        ctx.fillText(val.toFixed(1) + '%', 6, y + 4);
+    }
+
+    for (let t = 1; t <= Math.floor(maxX); t += 2) {
+        const x = toX(t);
+        ctx.beginPath();
+        ctx.moveTo(x, pad.top);
+        ctx.lineTo(x, H - pad.bottom);
+        ctx.stroke();
+        ctx.fillText(t + 'л', x - 8, H - 10);
+    }
+
+    function drawLine(arr, color, dashed) {
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2;
+        if (dashed) {
+            ctx.setLineDash(new Array(6, 4));
+        }
+        ctx.beginPath();
+        rawData.tenors.forEach((t, idx) => {
+            const x = toX(t);
+            const y = toY(arr.at(idx));
+            if (idx === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+        ctx.restore();
+    }
+
+    drawLine(rawData.spot, '#38bdf8', false);
+    drawLine(rawData.forward, '#f59e0b', true);
+
+    if (rawData.bonds) {
+        ctx.fillStyle = '#4ade80';
+        rawData.bonds.forEach((b) => {
+            if (b.x >= minX && b.x <= maxX) {
+                const x = toX(b.x);
+                const y = toY(b.y);
+                ctx.beginPath();
+                ctx.arc(x, y, 3.5, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        });
+    }
+
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(pad.left, 8, 14, 3);
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillText('ZCYC (спот)', pad.left + 20, 13);
+
+    ctx.fillStyle = '#f59e0b';
+    ctx.fillRect(pad.left + 110, 8, 14, 3);
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillText('Forward f(t)', pad.left + 130, 13);
+
+    ctx.fillStyle = '#4ade80';
+    ctx.beginPath();
+    ctx.arc(pad.left + 225, 9, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillText('Выпуски ОФЗ (YTM)', pad.left + 235, 13);
+})();
+</script>
+</body>
+</html>
