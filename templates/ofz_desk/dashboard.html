@@ -150,9 +150,9 @@
                     <td>{{ q.matdate }}</td>
                     <td>{{ q.mod_duration|floatformat:2 }}</td>
                     <td>{{ q.offer_pct|floatformat:2 }}%</td>
-                    <td>{{ q.ytm_offer|floatformat:4 }}</td>
-                    <td>{{ q.spot_zcyc|floatformat:4 }}</td>
-                    <td>{{ q.forward_rate|floatformat:4 }}</td>
+                    <td>{{ q.ytm_offer_pct|floatformat:2 }}%</td>
+                    <td>{{ q.spot_zcyc_pct|floatformat:2 }}%</td>
+                    <td>{{ q.forward_rate_pct|floatformat:2 }}%</td>
                     <td class="{% if q.mispricing_bps > 0 %}pos{% else %}neg{% endif %}">{{ q.mispricing_bps|floatformat:1 }}</td>
                     <td class="{% if q.roll_down_annual_pct > 0 %}pos{% else %}neg{% endif %}">{{ q.roll_down_annual_pct|floatformat:2 }}%</td>
                     <td>{{ q.spread_bps|floatformat:1 }}</td>

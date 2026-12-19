@@ -31,6 +31,10 @@ class DashboardView(LoginRequiredMixin, TemplateView):
         cfg, _ = BotConfig.objects.get_or_create(name="default")
         latest_snap = CurveSnapshot.objects.first()
         quotes = list(latest_snap.quotes.all()) if latest_snap else []
+        for q in quotes:
+            q.ytm_offer_pct = round(q.ytm_offer * 100.0, 2)
+            q.spot_zcyc_pct = round(q.spot_zcyc * 100.0, 2)
+            q.forward_rate_pct = round(q.forward_rate * 100.0, 2)
 
         # Подготовка точек для графика: рыночный YTM выпусков + гладкая спотовая ZCYC + форвардная кривая
         curve_chart = {"tenors": [], "spot": [], "forward": [], "bonds": []}
