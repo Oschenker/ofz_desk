@@ -230,6 +230,12 @@ def _rebalance_sandbox(cfg: BotConfig, bonds: list[dict], secid_to_figi: dict[st
                 cfg.sandbox_account_id = acc_id
                 cfg.save(update_fields=["sandbox_account_id"])
 
+            portfolio = api.get_sandbox_portfolio(acc_id)
+            total_rub = api.money_to_decimal(portfolio.total_amount_currencies)
+            if total_rub < Decimal("10000"):
+                api.sandbox_pay_in(acc_id, Decimal(str(cfg.initial_capital_rub)))
+
+
             top_candidates = [b for b in bonds if b["secid"] in secid_to_figi and b["secid"] not in positions]
             if positions and top_candidates:
                 held_list = [by_secid[s] for s in positions if s in by_secid]

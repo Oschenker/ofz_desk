@@ -41,8 +41,9 @@ async def load_ofz_universe(session: aiohttp.ClientSession) -> list[dict]:
             continue
 
         m = mkt_map.get(secid, {})
-        bid = m.get("BID")
-        offer = m.get("OFFER")
+        fallback = m.get("LAST") or s.get("PREVPRICE")
+        bid = m.get("BID") or fallback
+        offer = m.get("OFFER") or fallback
         if not bid or not offer or bid <= 0 or offer <= 0:
             continue
 
