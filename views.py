@@ -12,6 +12,7 @@ from django.views.generic import TemplateView
 
 from ofz_desk.curve_math import ns_forward_rate, ns_zero_rate
 from ofz_desk.models import BotConfig, CurveSnapshot, TradeTransaction
+from ofz_desk.services import run_ofz_step
 
 
 class OfzLoginView(LoginView):
@@ -104,5 +105,5 @@ class RunCycleNowView(LoginRequiredMixin, View):
     login_url = reverse_lazy("ofz_login")
 
     def post(self, request):
-        call_command("run_ofz_cycle")
+        run_ofz_step()
         return redirect("ofz_dashboard")
