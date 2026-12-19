@@ -82,7 +82,7 @@ class DashboardView(LoginRequiredMixin, TemplateView):
             "cash_balance": cash_bal,
             "total_equity": round(cash_bal + total_bonds_val, 2),
             "transactions": TradeTransaction.objects.all()[:30],
-            "curve_chart_json": json.dumps(curve_chart, ensure_ascii=False),
+            "curve_chart_json": curve_chart,
         })
         return ctx
 

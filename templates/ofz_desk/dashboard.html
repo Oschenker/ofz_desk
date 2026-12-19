@@ -205,9 +205,12 @@
 (function() {
     const dataEl = document.getElementById('curve-chart-data');
     if (!dataEl) return;
-    const rawData = JSON.parse(dataEl.textContent);
+    let rawData = JSON.parse(dataEl.textContent);
+    if (typeof rawData === 'string') {
+        rawData = JSON.parse(rawData);
+    }
     const canvas = document.getElementById('curveChart');
-    if (!canvas || !rawData.tenors || rawData.tenors.length === 0) return;
+
 
     const ctx = canvas.getContext('2d');
     const dpr = window.devicePixelRatio || 1;
