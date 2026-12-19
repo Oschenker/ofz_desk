@@ -17,7 +17,8 @@ def get_settlement_date(today: date | None = None) -> date:
 
 
 async def _fetch_json(session: aiohttp.ClientSession, url: str, params: dict | None = None) -> dict:
-    async with session.get(url, params=params, timeout=15) as resp:
+    timeout = aiohttp.ClientTimeout(total=30)
+    async with session.get(url, params=params, timeout=timeout) as resp:
         resp.raise_for_status()
         return await resp.json()
 

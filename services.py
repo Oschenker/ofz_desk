@@ -35,9 +35,15 @@ _STATIC_CACHE: dict = {
 }
 
 async def _fetch_static_async(settle_date: date) -> dict[str, dict]:
+    sem = asyncio.Semaphore(5)
+
+    async def bounded_cf(session: aiohttp.ClientSession, secid: str):
+        async with sem:
+            return await load_cashflows(session, secid, settle_date)
+
     async with aiohttp.ClientSession() as session:
         raw_universe = await load_ofz_universe(session)
-        cf_tasks = [load_cashflows(session, item["secid"], settle_date) for item in raw_universe]
+        cf_tasks = [bounded_cf(session, item["secid"]) for item in raw_universe]
         cf_results = await asyncio.gather(*cf_tasks)
 
     result = {}
@@ -50,6 +56,7 @@ async def _fetch_static_async(settle_date: date) -> dict[str, dict]:
             "cashflows": cashflows,
         }
     return result
+
 
 def _ensure_static_cache(token: str, live_quotes: dict) -> dict[str, str]:
     settle_date = get_settlement_date()
