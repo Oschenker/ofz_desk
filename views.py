@@ -3,8 +3,10 @@ import json
 
 import numpy as np
 from django.contrib.auth.mixins import LoginRequiredMixin
+from django.contrib.auth.views import LoginView
 from django.core.management import call_command
 from django.shortcuts import redirect
+from django.urls import reverse_lazy
 from django.views import View
 from django.views.generic import TemplateView
 
@@ -12,8 +14,16 @@ from ofz_desk.curve_math import ns_forward_rate, ns_zero_rate
 from ofz_desk.models import BotConfig, CurveSnapshot, TradeTransaction
 
 
+class OfzLoginView(LoginView):
+    template_name = "ofz_desk/login.html"
+    redirect_authenticated_user = True
+
+    def get_success_url(self):
+        return reverse_lazy("ofz_dashboard")
+
 class DashboardView(LoginRequiredMixin, TemplateView):
     template_name = "ofz_desk/dashboard.html"
+    login_url = reverse_lazy("ofz_login")
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
@@ -77,6 +87,8 @@ class DashboardView(LoginRequiredMixin, TemplateView):
 
 
 class UpdateConfigView(LoginRequiredMixin, View):
+    login_url = reverse_lazy("ofz_login")
+
     def post(self, request):
         cfg, _ = BotConfig.objects.get_or_create(name="default")
         cfg.tbank_token = request.POST.get("tbank_token", "").strip()
@@ -89,6 +101,8 @@ class UpdateConfigView(LoginRequiredMixin, View):
 
 
 class RunCycleNowView(LoginRequiredMixin, View):
+    login_url = reverse_lazy("ofz_login")
+
     def post(self, request):
         call_command("run_ofz_cycle")
         return redirect("ofz_dashboard")
