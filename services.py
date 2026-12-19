@@ -2,6 +2,7 @@ import asyncio
 import logging
 from datetime import date
 from decimal import Decimal
+import time
 
 import aiohttp
 import grpc
@@ -263,6 +264,7 @@ def _rebalance_sandbox(cfg: BotConfig, bonds: list[dict], secid_to_figi: dict[st
                         order_type=api.ORDER_TYPE.ORDER_TYPE_MARKET,
                         instrument_id=figi_sell,
                     )
+                    time.sleep(1.5)
                     proceeds = qty_sell * worst_held["dirty_bid"]
                     comm = round(proceeds * 0.0004, 2)
                     TradeTransaction.objects.create(
