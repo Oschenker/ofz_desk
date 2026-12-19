@@ -5,7 +5,7 @@ import aiohttp
 import numpy as np
 from scipy.optimize import brentq, least_squares
 
-MOEX_BASE = "https://moex.com"
+MOEX_BASE = "https://iss.moex.com/iss"
 VALID_OFZ_PREFIXES = ("262",)
 
 
