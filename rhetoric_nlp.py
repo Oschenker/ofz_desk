@@ -404,192 +404,220 @@ def _extract_clean_body(raw_text: str) -> str:
             end_idx = pos
     return raw_text[start_idx:end_idx]
 
-def _tokenize_ngrams(clean_text: str) -> tuple[list[str], dict[str, str]]:
+# Составные макро-сущности: (регулярка_определения_и_сущности, человекочитаемое_имя)
+_ASPECT_ENTITIES = [
+    (r"инфляционн\w*\s+ожидани\w*", "инфляционные ожидания"),
+    (r"проинфляционн\w*\s+риск\w*", "проинфляционные риски"),
+    (r"дезинфляционн\w*\s+риск\w*", "дезинфляционные риски"),
+    (r"(текущ\w*\s+)?ценов\w*\s+давлени\w*", "ценовое давление"),
+    (r"устойчив\w*\s+рост\w*\s+цен\w*", "устойчивый рост цен"),
+    (r"бюджетн\w*\s+(политик\w*|импульс\w*|дефицит\w*)", "бюджетная политика"),
+    (r"кредитн\w*\s+активност\w*", "кредитная активность"),
+    (r"потребительск\w*\s+спрос\w*", "потребительский спрос"),
+    (r"производственн\w*\s+мощност\w*", "производственные мощности"),
+    (r"целесообразност\w*\s+повышени\w*", "сигнал: повышение КС"),
+    (r"возможност\w*\s+(дальнейшего\s+)?повышени\w*", "сигнал: допуск повышения"),
+    (r"целесообразност\w*\s+(дальнейшего\s+)?снижени\w*", "сигнал: снижение КС"),
+    (r"пространств\w*\s+для\s+(дальнейшего\s+)?снижени\w*", "сигнал: пространство снижения"),
+    (r"продолжительн\w*\s+период\w*\s+поддержани\w*\s+жестк\w*", "сигнал: долгое плато жестких ДКУ"),
+]
+
+# Предикаты направления/состояния в том же предложении: (регулярка, человекочитаемый_предикат)
+_PREDICATES = [
+    (r"усилил\w*|усилива\w*", "усиливаются"),
+    (r"ускорил\w*|ускоря\w*", "ускоряются"),
+    (r"выросл\w*|раст\w*|возрос\w*", "растут"),
+    (r"преоблада\w*|смещен\w*", "преобладают"),
+    (r"(оста\w*|сохраня\w*)\s+(повышенн\w*|высок\w*|жестк\w*)", "остаются высокими"),
+    (r"не\s+снижа\w*", "не снижаются"),
+    (r"сокращени\w*|выбыти\w*", "сокращаются"),
+    (r"замедля\w*|замедлил\w*", "замедляются"),
+    (r"снижа\w*|снизил\w*", "снижаются"),
+    (r"охлаждени\w*|охлажда\w*", "охлаждаются"),
+    (r"оценивать", "оценка шага"),
+    (r"допускает", "допуск шага"),
+    (r"открывает", "открытие окна"),
+    (r"потребуется", "требуется удержание"),
+]
+
+def _extract_aspect_predicates(clean_text: str) -> tuple[list[str], dict[str, str]]:
     """
-    Разбивает текст на очищенные биграммы и триграммы (по основам слов)
-    и сохраняет словарь {ключ_стеммов: красивая_оригинальная_фраза} для вывода в UI.
+    Извлекает из каждого предложения связки [Составная сущность + Предикат действия],
+    независимо от того, сколько слов стоит между ними внутри предложения.
     """
-    words_orig = re.findall(r"[а-яё]{4,}", clean_text.lower())
-    filtered = [(w, w[:6]) for w in words_orig if w not in _CBR_STOPWORDS]
+    sentences = re.split(r"(?<=[.!?])\s+", re.sub(r"\s+", " ", clean_text))
+    features = list()
+    pretty_map: dict[str, str] = dict()
 
-    ngrams = []
-    pretty_map: dict[str, str] = {}
+    for sent in sentences:
+        s_low = sent.lower()
+        found_aspects = list()
+        for asp_pat, asp_label in _ASPECT_ENTITIES:
+            if re.search(asp_pat, s_low):
+                found_aspects.append(asp_label)
 
-    for n in (2, 3):
-        for i in range(len(filtered) - n + 1):
-            chunk = filtered[i : i + n]
-            stem_key = " ".join(item[1] for item in chunk)
-            orig_phrase = " ".join(item[0] for item in chunk)
-            ngrams.append(stem_key)
-            if stem_key not in pretty_map:
-                pretty_map[stem_key] = orig_phrase
-
-    return ngrams, pretty_map
-
-
-def _build_tfidf_row(tokens: list[str], vocab_idx: dict[str, int], idf: np.ndarray) -> np.ndarray:
-    """Строит L2-нормированную строку TF-IDF для одного документа по готовому словарю."""
-    n_features = len(vocab_idx)
-    row = np.zeros(n_features, dtype=np.float64)
-    if not tokens:
-        return row
-    tf_counts = Counter(tokens)
-    doc_len = float(len(tokens))
-    for tok, cnt in tf_counts.items():
-        j = vocab_idx.get(tok)
-        if j is not None:
-            row[j] = (cnt / doc_len) * idf[j]
-    row_norm = float(np.linalg.norm(row))
-    if row_norm > 1e-9:
-        row /= row_norm
-    return row
-
-
-def _extract_top_signals(
-    clean_body: str,
-    tfidf_row: np.ndarray,
-    weights_bp: np.ndarray,
-    vocab: list[str],
-    global_pretty: dict[str, str],
-    scale_factor: float,
-) -> list[dict]:
-    """Извлекает до 4 самых весомых n-грамм релиза и находит соответствующие предложения."""
-    contrib = tfidf_row * weights_bp
-    top_idx = np.argsort(np.abs(contrib))[::-1][:4]
-    sentences = re.split(r"(?<=[.!?])\s+", re.sub(r"\s+", " ", clean_body))
-
-    signals = []
-    for j in top_idx:
-        if abs(contrib[j]) < 0.15:
+        if not found_aspects:
             continue
-        phrase_readable = global_pretty.get(vocab[j], vocab[j])
-        stem_words = vocab[j].split()
-        matched_sent = ""
-        for s in sentences:
-            s_low = s.lower()
-            if all(sw in s_low for sw in stem_words):
-                matched_sent = s.strip()
-                break
-        signals.append({
-            "sentence": matched_sent or phrase_readable,
-            "section": f"TF-IDF: «{phrase_readable}»",
-            "weight": round(float(contrib[j]) / scale_factor, 2),
-            "polarity": "hawkish" if contrib[j] > 0 else "dovish",
-        })
-    return signals
 
+        found_preds = list()
+        for pred_pat, pred_label in _PREDICATES:
+            if re.search(pred_pat, s_low):
+                found_preds.append(pred_label)
 
-def fit_empirical_rhetoric_weights(alpha: float = 0.15, target_metric: str = "d_fwd_3y") -> dict:
+        for asp in found_aspects:
+            if asp.startswith("сигнал:"):
+                key = asp
+                features.append(key)
+                pretty_map[key] = asp
+            elif found_preds:
+                for pr in found_preds:
+                    key = f"{asp} → {pr}"
+                    features.append(key)
+                    pretty_map[key] = key
+
+    return features, pretty_map
+
+def fit_empirical_rhetoric_weights(alpha: float = 0.25, target_metric: str = "d_slope") -> dict:
     """
-    Обучает TF-IDF + Ridge-регрессию на исторических релизах с известной реакцией рынка (T0 -> T0+30d)
-    и применяет обученную модель как к истории (через Leave-One-Out), так и для прогнозного
-    скоринга свежих релизов (моложе 30 дней, у которых еще нет curve_t30_json).
+    Обучает Ridge-регрессию по аспектно-предикатным связкам [Сущность -> Предикат]
+    на изменение спреда кривой ОФЗ (Δ(10Y - 3M) или Δf(3Y)) за 30 дней после заседания.
     """
     train_releases = list(
         CbrMeetingRelease.objects.exclude(raw_text="")
-        .exclude(curve_t0_json={})
-        .exclude(curve_t30_json={})
+        .exclude(curve_t0_json=dict())
+        .exclude(curve_t30_json=dict())
         .order_by("meeting_date")
     )
     n_samples = len(train_releases)
     if n_samples < 8:
-        return {"error": "Недостаточно исторических заседаний с кривыми для обучения (нужно минимум 8)"}
+        return {"error": "Недостаточно исторических заседаний с кривыми для обучения"}
 
-    docs_tokens: list[list[str]] = []
-    docs_clean_bodies: list[str] = []
-    global_pretty: dict[str, str] = {}
+    docs_tokens: list[list[str]] = list()
+    docs_clean_bodies: list[str] = list()
+    global_pretty: dict[str, str] = dict()
     df_counter: Counter = Counter()
     Y = np.zeros(n_samples, dtype=np.float64)
+    kr_levels = np.zeros(n_samples, dtype=np.float64)
+    kr_deltas = np.zeros(n_samples, dtype=np.float64)
 
     for i, rel in enumerate(train_releases):
         clean_body = _extract_clean_body(rel.raw_text)
         docs_clean_bodies.append(clean_body)
-        tokens, p_map = _tokenize_ngrams(clean_body)
+        tokens, p_map = _extract_aspect_predicates(clean_body)
         docs_tokens.append(tokens)
-        for k, v in p_map.items():
-            if k not in global_pretty:
-                global_pretty[k] = v
+        global_pretty.update(p_map)
         for unique_tok in set(tokens):
             df_counter[unique_tok] += 1
 
+        kr_levels[i] = float(rel.key_rate)
+        kr_deltas[i] = float(rel.rate_delta_bps) / 100.0
+
         c0 = rel.curve_t0_json
         c30 = rel.curve_t30_json
-        spot0, spot30 = c0.get("spot", []), c30.get("spot", [])
-        fwd0, fwd30 = c0.get("forward", []), c30.get("forward", [])
+        spot0, spot30 = c0.get("spot", list()), c30.get("spot", list())
+        fwd0, fwd30 = c0.get("forward", list()), c30.get("forward", list())
 
         s0_3m, s0_10y = float(spot0[0]), float(spot0[-1])
         s30_3m, s30_10y = float(spot30[0]), float(spot30[-1])
         f0_3y, f30_3y = float(fwd0[11]), float(fwd30[11])
 
-        if target_metric == "d_slope":
-            Y[i] = ((s30_10y - s30_3m) - (s0_10y - s0_3m)) * 100.0
+        if target_metric == "d_fwd_3y":
+            Y[i] = (f30_3y - f0_3y) * 100.0
         elif target_metric == "d_spot_10y":
             Y[i] = (s30_10y - s0_10y) * 100.0
         else:
-            Y[i] = (f30_3y - f0_3y) * 100.0
+            # По умолчанию оцениваем изменение крутизны кривой (спред 10Y - 0.25Y)
+            Y[i] = ((s30_10y - s30_3m) - (s0_10y - s0_3m)) * 100.0
 
-    min_df = 3
-    max_df = max(4, int(n_samples * 0.75))
-    vocab = sorted([tok for tok, cnt in df_counter.items() if min_df <= cnt <= max_df])
-    n_features = len(vocab)
-    if n_features < 5:
-        return {"error": "Слишком узкий словарь TF-IDF — загрузите больше релизов"}
+    # Берем связки, встретившиеся минимум в 2 заседаниях
+    min_df = 2
+    vocab = sorted([tok for tok, cnt in df_counter.items() if cnt >= min_df])
+    n_text_features = len(vocab)
+    if n_text_features < 4:
+        return {"error": "Слишком мало повторяющихся связок — синхронизируйте больше релизов"}
 
     vocab_idx = {tok: j for j, tok in enumerate(vocab)}
     idf = np.array([math.log((n_samples + 1.0) / (df_counter[tok] + 1.0)) + 1.0 for tok in vocab])
 
-    X = np.zeros((n_samples, n_features), dtype=np.float64)
+    X_text = np.zeros((n_samples, n_text_features), dtype=np.float64)
     for i, tokens in enumerate(docs_tokens):
-        X[i] = _build_tfidf_row(tokens, vocab_idx, idf)
+        X_text[i] = _build_tfidf_row(tokens, vocab_idx, idf)
+
+    kr_mean = float(np.mean(kr_levels))
+    kr_std = max(float(np.std(kr_levels)), 1.0)
+    ctrl_level = ((kr_levels - kr_mean) / kr_std)[:, None] * 0.4
+    ctrl_delta = (kr_deltas / 2.0)[:, None] * 0.4
+
+    X_full = np.hstack([X_text, ctrl_level, ctrl_delta])
+    total_features = X_full.shape[1]
 
     y_mean = float(np.mean(Y))
     Y_centered = Y - y_mean
 
-    # Полные веса модели на всей исторической выборке
-    reg_matrix = alpha * np.eye(n_features, dtype=np.float64)
-    weights_bp = np.linalg.solve(X.T @ X + reg_matrix, X.T @ Y_centered)
+    reg_matrix = alpha * np.eye(total_features, dtype=np.float64)
+    reg_matrix[n_text_features, n_text_features] = 0.05
 
-    scale_factor = 15.0
+    w_full = np.linalg.solve(X_full.T @ X_full + reg_matrix, X_full.T @ Y_centered)
+    weights_text_bp = w_full[:n_text_features]
 
-    # 1. Out-of-sample (LOOCV) скоринг для исторических заседаний
+    scale_factor = 18.0
+
+    def _build_aspect_signals(clean_body: str, x_row: np.ndarray) -> list[dict]:
+        contrib = x_row * weights_text_bp
+        top_idx = np.argsort(np.abs(contrib))[::-1][:4]
+        sentences = re.split(r"(?<=[.!?])\s+", re.sub(r"\s+", " ", clean_body))
+        res = list()
+        for j in top_idx:
+            if abs(contrib[j]) < 0.15:
+                continue
+            label = vocab[j]
+            asp_part = label.split("→")[0].replace("сигнал:", "").strip()
+            asp_stem = asp_part.split()[0][:6]
+            matched_sent = ""
+            for s in sentences:
+                if asp_stem in s.lower():
+                    matched_sent = s.strip()
+                    break
+            res.append({
+                "sentence": matched_sent or label,
+                "section": label,
+                "weight": round(float(contrib[j]) / scale_factor, 2),
+                "polarity": "hawkish" if contrib[j] > 0 else "dovish",
+            })
+        return res
+
     for i, rel in enumerate(train_releases):
         mask = np.ones(n_samples, dtype=bool)
         mask[i] = False
-        X_tr, Y_tr = X[mask], Y[mask]
+        X_tr, Y_tr = X_full[mask], Y[mask]
         y_tr_mean = float(np.mean(Y_tr))
 
         w_loo = np.linalg.solve(X_tr.T @ X_tr + reg_matrix, X_tr.T @ (Y_tr - y_tr_mean))
-        pred_shift_bp = float(X[i] @ w_loo)
-        score = round(max(-4.5, min(5.5, pred_shift_bp / scale_factor)), 2)
+        pure_rhetoric_bp = float(X_text[i] @ w_loo[:n_text_features]) + float(ctrl_delta[i, 0] * w_loo[n_text_features + 1])
+        score = round(max(-3.5, min(3.5, pure_rhetoric_bp / scale_factor)), 2)
 
         rel.rhetoric_score = score
         rel.regime_tag = CbrRhetoricAnalyzer._classify_tag(score)
-        rel.matched_signals = _extract_top_signals(
-            docs_clean_bodies[i], X[i], weights_bp, vocab, global_pretty, scale_factor
-        )
+        rel.matched_signals = _build_aspect_signals(docs_clean_bodies[i], X_text[i])
 
-    # 2. Прогнозный скоринг для свежих релизов (моложе 30 дней, у которых еще нет curve_t30_json)
     fresh_releases = list(
         CbrMeetingRelease.objects.exclude(raw_text="")
-        .filter(curve_t30_json={})
+        .filter(curve_t30_json=dict())
         .order_by("meeting_date")
     )
     for rel in fresh_releases:
         clean_body = _extract_clean_body(rel.raw_text)
-        tokens, p_map = _tokenize_ngrams(clean_body)
-        for k, v in p_map.items():
-            if k not in global_pretty:
-                global_pretty[k] = v
+        tokens, p_map = _extract_aspect_predicates(clean_body)
+        global_pretty.update(p_map)
 
-        x_fresh = _build_tfidf_row(tokens, vocab_idx, idf)
-        pred_shift_bp = float(x_fresh @ weights_bp)
-        score = round(max(-4.5, min(5.5, pred_shift_bp / scale_factor)), 2)
+        x_fresh_text = _build_tfidf_row(tokens, vocab_idx, idf)
+        fresh_delta_feat = (float(rel.rate_delta_bps) / 200.0) * 0.4
+        pure_rhetoric_bp = float(x_fresh_text @ weights_text_bp) + float(fresh_delta_feat * w_full[n_text_features + 1])
+        score = round(max(-3.5, min(3.5, pure_rhetoric_bp / scale_factor)), 2)
 
         rel.rhetoric_score = score
         rel.regime_tag = f"{CbrRhetoricAnalyzer._classify_tag(score)} (прогноз)"
-        rel.matched_signals = _extract_top_signals(
-            clean_body, x_fresh, weights_bp, vocab, global_pretty, scale_factor
-        )
+        rel.matched_signals = _build_aspect_signals(clean_body, x_fresh_text)
 
     all_updated = train_releases + fresh_releases
     CbrMeetingRelease.objects.bulk_update(
@@ -599,17 +627,17 @@ def fit_empirical_rhetoric_weights(alpha: float = 0.15, target_metric: str = "d_
     phrase_ranking = sorted(
         [
             {
-                "pattern": global_pretty.get(vocab[j], vocab[j]),
+                "pattern": vocab[j],
                 "hits": int(df_counter[vocab[j]]),
-                "impact_bp": round(float(weights_bp[j]), 1),
+                "impact_bp": round(float(weights_text_bp[j]), 1),
             }
-            for j in range(n_features)
+            for j in range(n_text_features)
         ],
         key=lambda item: abs(item["impact_bp"]),
         reverse=True,
     )
 
-    y_pred = y_mean + X @ weights_bp
+    y_pred = y_mean + X_full @ w_full
     ss_res = float(np.sum((Y - y_pred) ** 2))
     ss_tot = float(np.sum((Y - y_mean) ** 2))
     r2 = round(1.0 - (ss_res / ss_tot), 3) if ss_tot > 1e-9 else 0.0
@@ -617,7 +645,7 @@ def fit_empirical_rhetoric_weights(alpha: float = 0.15, target_metric: str = "d_
     return {
         "samples": n_samples,
         "fresh_scored": len(fresh_releases),
-        "vocab_size": n_features,
+        "vocab_size": n_text_features,
         "target": target_metric,
         "r2": r2,
         "top_phrases": phrase_ranking[:8],

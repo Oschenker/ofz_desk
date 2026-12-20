@@ -625,7 +625,6 @@
                     pPadR: 20,
                     pPadT: 24,
                     pPadB: 28,
-                    phaseXTicks: new Array(-3, -2, -1, 0, 1, 2, 3),
                     phaseYTicks: new Array(8, 10, 12, 14, 16, 18, 20, 22),
                     syncState: { running: false, progress: 0, total: 0, current_date: "" },
                     syncPollId: null,
@@ -691,6 +690,27 @@
                         });
                     }
                     return segs;
+                },
+                phaseXBounds() {
+                    if (!this.meetings || !this.meetings.length) {
+                        return { min: -3.5, max: 3.5 };
+                    }
+                    let maxAbs = 3.0;
+                    for (const m of this.meetings) {
+                        const a = Math.abs(m.score || 0);
+                        if (a > maxAbs) maxAbs = a;
+                    }
+                    const bound = Math.ceil((maxAbs + 0.4) * 2) / 2;
+                    return { min: -bound, max: bound };
+                },
+                phaseXTicks() {
+                    const { min, max } = this.phaseXBounds;
+                    const step = max > 4.0 ? 2 : 1;
+                    const ticks = new Array();
+                    for (let x = Math.ceil(min); x <= Math.floor(max); x += step) {
+                        ticks.push(x);
+                    }
+                    return ticks;
                 },
             },
             mounted() {
@@ -888,9 +908,10 @@
                     img.src = svgBase64;
                 },
                 phaseX(score) {
+                    const { min, max } = this.phaseXBounds;
                     const w = this.phaseW - this.pPadL - this.pPadR;
-                    const clamped = Math.max(-3.5, Math.min(3.5, score));
-                    return this.pPadL + ((clamped + 3.5) / 7.0) * w;
+                    const ratio = (score - min) / Math.max(max - min, 1.0);
+                    return this.pPadL + ratio * w;
                 },
                 phaseY(rate) {
                     const h = this.phaseH - this.pPadT - this.pPadB;
