@@ -187,27 +187,28 @@
     </style>
 </head>
 <body>
-    <div class="topbar">
-        <div>
-            <strong>OFZ YIELD CURVE DESK</strong>
-            <span style="color: var(--muted); font-size: 13px; margin-left: 8px;">Phase Portrait &amp; ZCYC</span>
-        </div>
-        <div class="row">
-            <button type="button" class="btn" :disabled="syncState.running" @click="startSync(3)" style="color: #60a5fa; border-color: rgba(59, 130, 246, 0.45);">
-                <span v-if="syncState.running">Синхронизация: [[ syncState.progress ]]/[[ syncState.total ]] ([[ syncState.current_date ]])...</span>
-                <span v-else>↻ Синхронизировать ЦБ и КБД (3 года)</span>
-            </button>
-            <button type="button" class="btn" @click="recalcRhetoric" style="color: #fbbf24; border-color: rgba(245, 158, 11, 0.45);">
-                ⚡ Пересчитать NLP-индекс
-            </button>
-            <a href="{% url 'ofz_dashboard' %}">Терминал бота</a>
-            <a href="{% url 'ofz_analytics' %}" class="active">Аналитика КБД и ЦБ</a>
-        </div>
-    </div>
-
+    
     {{ meetings_json|json_script:"meetings-data" }}
-
+    
     <div id="app" class="container">
+
+        <div class="topbar">
+            <div>
+                <strong>OFZ YIELD CURVE DESK</strong>
+                <span style="color: var(--muted); font-size: 13px; margin-left: 8px;">Phase Portrait &amp; ZCYC</span>
+            </div>
+            <div class="row">
+                <button type="button" class="btn" :disabled="syncState.running" @click="startSync(3)" style="color: #60a5fa; border-color: rgba(59, 130, 246, 0.45);">
+                    <span v-if="syncState.running">Синхронизация: [[ syncState.progress ]]/[[ syncState.total ]] ([[ syncState.current_date ]])...</span>
+                    <span v-else>↻ Синхронизировать ЦБ и КБД (3 года)</span>
+                </button>
+                <button type="button" class="btn" @click="recalcRhetoric" style="color: #fbbf24; border-color: rgba(245, 158, 11, 0.45);">
+                    ⚡ Пересчитать NLP-индекс
+                </button>
+                <a href="{% url 'ofz_dashboard' %}">Терминал бота</a>
+                <a href="{% url 'ofz_analytics' %}" class="active">Аналитика КБД и ЦБ</a>
+            </div>
+        </div>
 
         <!-- Основной векторный график -->
         <div style="display: grid; grid-template-columns: 1fr 1.35fr; gap: 18px; margin-bottom: 18px;">
