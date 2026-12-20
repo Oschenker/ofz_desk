@@ -242,6 +242,25 @@
                     <text :x="phaseX(0) - 10" :y="pPadT + 14" fill="#6ee7b7" font-size="11" text-anchor="end">← Голубиный прогноз</text>
                     <text :x="phaseX(0) + 10" :y="pPadT + 14" fill="#fca5a5" font-size="11" text-anchor="start">Ястребиный прогноз →</text>
 
+                    <!-- Вертикальная сетка индекса риторики X -->
+                    <g v-for="rx in phaseXTicks" :key="'px-' + rx">
+                        <line
+                            :x1="phaseX(rx)"
+                            :x2="phaseX(rx)"
+                            :y1="pPadT"
+                            :y2="phaseH - pPadB"
+                            :stroke="rx === 0 ? 'rgba(148, 163, 184, 0.45)' : 'rgba(132, 146, 166, 0.12)'"
+                            :stroke-dasharray="rx === 0 ? '4,4' : 'none'"
+                        />
+                        <text
+                            :x="phaseX(rx)"
+                            :y="phaseH - 10"
+                            fill="#8492a6"
+                            font-size="10"
+                            text-anchor="middle"
+                        >[[ rx > 0 ? '+' + rx : rx ]]</text>
+                    </g>
+
                     <!-- Горизонтальная сетка ключевой ставки Y -->
                     <g v-for="ry in phaseYTicks" :key="'py-' + ry">
                         <line :x1="pPadL" :x2="phaseW - pPadR" :y1="phaseY(ry)" :y2="phaseY(ry)" stroke="rgba(132, 146, 166, 0.14)" />
@@ -277,7 +296,7 @@
                             fill="#e6ebf5"
                             font-size="11"
                             font-weight="bold"
-                            text-anchor="middle"
+                            :text-anchor="m.score > 4.0 ? 'end' : (m.score < -3.0 ? 'start' : 'middle')"
                         >[[ m.date ]]</text>
                     </g>
                 </svg>
@@ -580,6 +599,7 @@
                     pPadR: 20,
                     pPadT: 24,
                     pPadB: 28,
+                    phaseXTicks: new Array(-4, -2, 0, 2, 4, 6),
                     phaseYTicks: new Array(8, 10, 12, 14, 16, 18, 20, 22),
                     syncState: { running: false, progress: 0, total: 0, current_date: "" },
                     syncPollId: null,
@@ -841,9 +861,9 @@
                 },
                 phaseX(score) {
                     const w = this.phaseW - this.pPadL - this.pPadR;
-                    const clamped = Math.max(-3.5, Math.min(3.5, score));
-                    return this.pPadL + ((clamped + 3.5) / 7.0) * w;
-                },
+                    const clamped = Math.max(-5.5, Math.min(8.0, score));
+                    return this.pPadL + ((clamped + 5.5) / 13.5) * w;
+                },  
                 phaseY(rate) {
                     const h = this.phaseH - this.pPadT - this.pPadB;
                     const clamped = Math.max(7.0, Math.min(22.0, rate));

@@ -115,7 +115,7 @@ class CbrRhetoricAnalyzer:
             })
 
         total_score += (rate_delta_bps / 100.0) * 0.25
-        final_score = round(max(-3.5, min(3.5, total_score)), 2)
+        final_score = round(max(-5.5, min(7.5, total_score)), 2)
 
         return {
             "score": final_score,
