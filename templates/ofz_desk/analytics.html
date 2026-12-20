@@ -236,8 +236,8 @@
 
                     <!-- Вертикальная ось X = 0 (нейтральная риторика) -->
                     <line :x1="phaseX(0)" :x2="phaseX(0)" :y1="pPadT" :y2="phaseH - pPadB" stroke="rgba(148, 163, 184, 0.35)" stroke-dasharray="4,4" />
-                    <text :x="phaseX(0) - 10" :y="pPadT + 14" fill="#6ee7b7" font-size="11">← Голубиный прогноз</text>
-                    <text :x="phaseX(0) + 10" :y="pPadT + 14" fill="#fca5a5" font-size="11">Ястребиный прогноз →</text>
+                    <text :x="phaseX(0) - 10" :y="pPadT + 14" fill="#6ee7b7" font-size="11" text-anchor="end">← Голубиный прогноз</text>
+                    <text :x="phaseX(0) + 10" :y="pPadT + 14" fill="#fca5a5" font-size="11" text-anchor="start">Ястребиный прогноз →</text>
 
                     <!-- Горизонтальная сетка ключевой ставки Y -->
                     <g v-for="ry in phaseYTicks" :key="'py-' + ry">
@@ -284,134 +284,136 @@
                 </div>
             </div>
             <!-- ПРАВОЕ ОКНО: ВАША ТЕКУЩАЯ КАРТОЧКА С КРИВОЙ S(t) И f(t) -->
-            <div class="card-title">
-                <span>Бескупонная кривая S(t), мгновенные форварды f(t) и выпуски ОФЗ-ПД</span>
-                <div class="row" style="font-size: 12px; text-transform: none;">
-                    <label style="cursor: pointer; display: inline-flex; align-items: center; gap: 5px;">
-                        <input type="checkbox" v-model="showForward"> Форвард f(t)
-                    </label>
-                    <label style="cursor: pointer; display: inline-flex; align-items: center; gap: 5px;">
-                        <input type="checkbox" v-model="showBonds"> Выпуски ОФЗ
-                    </label>
-                    <label style="cursor: pointer; display: inline-flex; align-items: center; gap: 5px;">
-                        <input type="checkbox" v-model="lockYAxis"> Фикс. шкала Y (11–22%)
-                    </label>
-                    <button type="button" class="btn" @click="downloadSlidePng" style="color: #10b981; border-color: rgba(16, 185, 129, 0.45);">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                        Скачать слайд PNG
-                    </button>
+            <div class="card">
+                <div class="card-title">
+                     <span>Бескупонная кривая S(t), мгновенные форварды f(t) и выпуски ОФЗ-ПД</span>
+                     <div class="row" style="font-size: 12px; text-transform: none;">
+                         <label style="cursor: pointer; display: inline-flex; align-items: center; gap: 5px;">
+                             <input type="checkbox" v-model="showForward"> Форвард f(t)
+                         </label>
+                         <label style="cursor: pointer; display: inline-flex; align-items: center; gap: 5px;">
+                             <input type="checkbox" v-model="showBonds"> Выпуски ОФЗ
+                         </label>
+                         <label style="cursor: pointer; display: inline-flex; align-items: center; gap: 5px;">
+                             <input type="checkbox" v-model="lockYAxis"> Фикс. шкала Y (11–22%)
+                         </label>
+                         <button type="button" class="btn" @click="downloadSlidePng" style="color: #10b981; border-color: rgba(16, 185, 129, 0.45);">
+                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                             Скачать слайд PNG
+                         </button>
+                     </div>
                 </div>
-            </div>
-
-            <div class="legend-bar" v-if="activeCurve">
-                <span class="legend-item">
-                    <span class="dot-line" style="background: #3b82f6;"></span>
-                    Спот КБД S(t) ([[ mainCurve.actual_date ]] [[ activeCurve.time || mainCurve.actual_time ]])
-                </span>
-                <span class="legend-item" v-if="showForward">
-                    <span class="dot-line" style="border-top: 2px dashed #f59e0b; height: 0;"></span>
-                    Мгновенный форвард f(t)
-                </span>
-                <span class="legend-item" v-if="compareCurve">
-                    <span class="dot-line" style="border-top: 2px dashed #64748b; height: 0;"></span>
-                    Сравнение Спот ([[ compareCurve.actual_date ]])
-                </span>
-                <span class="legend-item" v-if="showBonds">
-                    <span style="width: 9px; height: 9px; border-radius: 50%; background: #10b981; display: inline-block;"></span>
-                    Выпуски ОФЗ-ПД (наведите на точку)
-                </span>
-            </div>
-
-            <svg ref="curveSvg" class="curve-svg" :viewBox="`0 0 ${svgW} ${svgH}`" preserveAspectRatio="none">
-                <!-- Горизонтальная сетка доходностей -->
-                <g v-for="tick in yTicks" :key="'y-' + tick">
-                    <line
-                        :x1="padL"
-                        :x2="svgW - padR"
-                        :y1="yScale(tick)"
-                        :y2="yScale(tick)"
-                        stroke="rgba(132, 146, 166, 0.14)"
-                        stroke-width="1"
+    
+                <div class="legend-bar" v-if="activeCurve">
+                    <span class="legend-item">
+                        <span class="dot-line" style="background: #3b82f6;"></span>
+                        Спот КБД S(t) ([[ mainCurve.actual_date ]] [[ activeCurve.time || mainCurve.actual_time ]])
+                    </span>
+                    <span class="legend-item" v-if="showForward">
+                        <span class="dot-line" style="border-top: 2px dashed #f59e0b; height: 0;"></span>
+                        Мгновенный форвард f(t)
+                    </span>
+                    <span class="legend-item" v-if="compareCurve">
+                        <span class="dot-line" style="border-top: 2px dashed #64748b; height: 0;"></span>
+                        Сравнение Спот ([[ compareCurve.actual_date ]])
+                    </span>
+                    <span class="legend-item" v-if="showBonds">
+                        <span style="width: 9px; height: 9px; border-radius: 50%; background: #10b981; display: inline-block;"></span>
+                        Выпуски ОФЗ-ПД (наведите на точку)
+                    </span>
+                </div>
+    
+                <svg ref="curveSvg" class="curve-svg" :viewBox="`0 0 ${svgW} ${svgH}`" preserveAspectRatio="none">
+                    <!-- Горизонтальная сетка доходностей -->
+                    <g v-for="tick in yTicks" :key="'y-' + tick">
+                        <line
+                            :x1="padL"
+                            :x2="svgW - padR"
+                            :y1="yScale(tick)"
+                            :y2="yScale(tick)"
+                            stroke="rgba(132, 146, 166, 0.14)"
+                            stroke-width="1"
+                        />
+                        <text
+                            :x="padL - 8"
+                            :y="yScale(tick) + 4"
+                            fill="#8492a6"
+                            font-size="11"
+                            text-anchor="end"
+                        >[[ tick.toFixed(1) ]]%</text>
+                    </g>
+    
+                    <!-- Вертикальная сетка сроков (лет) -->
+                    <g v-for="tx in xTicks" :key="'x-' + tx">
+                        <line
+                            :x1="xScale(tx)"
+                            :x2="xScale(tx)"
+                            :y1="padT"
+                            :y2="svgH - padB"
+                            stroke="rgba(132, 146, 166, 0.14)"
+                            stroke-width="1"
+                        />
+                        <text
+                            :x="xScale(tx)"
+                            :y="svgH - 10"
+                            fill="#8492a6"
+                            font-size="11"
+                            text-anchor="middle"
+                        >[[ tx ]]Y</text>
+                    </g>
+    
+                    <!-- Кривая сравнения (призрак) -->
+                    <path
+                        v-if="compareCurve"
+                        :d="buildPath(compareCurve.tenors, compareCurve.spot)"
+                        fill="none"
+                        stroke="#64748b"
+                        stroke-width="2"
+                        stroke-dasharray="5,5"
                     />
-                    <text
-                        :x="padL - 8"
-                        :y="yScale(tick) + 4"
-                        fill="#8492a6"
-                        font-size="11"
-                        text-anchor="end"
-                    >[[ tick.toFixed(1) ]]%</text>
-                </g>
-
-                <!-- Вертикальная сетка сроков (лет) -->
-                <g v-for="tx in xTicks" :key="'x-' + tx">
-                    <line
-                        :x1="xScale(tx)"
-                        :x2="xScale(tx)"
-                        :y1="padT"
-                        :y2="svgH - padB"
-                        stroke="rgba(132, 146, 166, 0.14)"
-                        stroke-width="1"
+    
+                    <!-- Мгновенная форвардная кривая f(t) -->
+                    <path
+                        v-if="activeCurve && showForward"
+                        :d="buildPath(activeCurve.tenors, activeCurve.forward)"
+                        fill="none"
+                        stroke="#f59e0b"
+                        stroke-width="2.2"
+                        stroke-dasharray="7,4"
                     />
-                    <text
-                        :x="xScale(tx)"
-                        :y="svgH - 10"
-                        fill="#8492a6"
-                        font-size="11"
-                        text-anchor="middle"
-                    >[[ tx ]]Y</text>
-                </g>
-
-                <!-- Кривая сравнения (призрак) -->
-                <path
-                    v-if="compareCurve"
-                    :d="buildPath(compareCurve.tenors, compareCurve.spot)"
-                    fill="none"
-                    stroke="#64748b"
-                    stroke-width="2"
-                    stroke-dasharray="5,5"
-                />
-
-                <!-- Мгновенная форвардная кривая f(t) -->
-                <path
-                    v-if="activeCurve && showForward"
-                    :d="buildPath(activeCurve.tenors, activeCurve.forward)"
-                    fill="none"
-                    stroke="#f59e0b"
-                    stroke-width="2.2"
-                    stroke-dasharray="7,4"
-                />
-
-                <!-- Основная спотовая кривая S(t) -->
-                <path
-                    v-if="activeCurve"
-                    :d="buildPath(activeCurve.tenors, activeCurve.spot)"
-                    fill="none"
-                    stroke="#3b82f6"
-                    stroke-width="3"
-                />
-
-                <!-- Точки реальных выпусков ОФЗ-ПД -->
-                <g v-if="activeCurve && showBonds && mainCurve?.bonds">
-                    <circle
-                        v-for="b in mainCurve.bonds"
-                        :key="b.secid"
-                        :cx="xScale(b.x)"
-                        :cy="yScale(b.y)"
-                        r="5"
-                        fill="#10b981"
-                        style="cursor: pointer;"
-                        @mouseenter="hoveredBond = b"
-                        @mouseleave="hoveredBond = null"
+    
+                    <!-- Основная спотовая кривая S(t) -->
+                    <path
+                        v-if="activeCurve"
+                        :d="buildPath(activeCurve.tenors, activeCurve.spot)"
+                        fill="none"
+                        stroke="#3b82f6"
+                        stroke-width="3"
                     />
-                </g>
-            </svg>
-
-            <div class="tooltip-bar">
-                <span v-if="hoveredBond">
-                    <strong>[[ hoveredBond.shortname ]] ([[ hoveredBond.secid ]])</strong> — YTM: [[ hoveredBond.y ]]% | Дюрация: [[ hoveredBond.x ]] лет | G-spread к кривой: [[ hoveredBond.spread_bp > 0 ? '+' + hoveredBond.spread_bp : hoveredBond.spread_bp ]] б.п.
-                </span>
-                <span v-else-if="errorMsg" style="color: var(--rose);">[[ errorMsg ]]</span>
-                <span v-else style="color: var(--muted);">Наведите курсор на зеленую точку выпуска ОФЗ, чтобы увидеть его доходность, дюрацию и спред к теоретической КБД.</span>
+    
+                    <!-- Точки реальных выпусков ОФЗ-ПД -->
+                    <g v-if="activeCurve && showBonds && mainCurve?.bonds">
+                        <circle
+                            v-for="b in mainCurve.bonds"
+                            :key="b.secid"
+                            :cx="xScale(b.x)"
+                            :cy="yScale(b.y)"
+                            r="5"
+                            fill="#10b981"
+                            style="cursor: pointer;"
+                            @mouseenter="hoveredBond = b"
+                            @mouseleave="hoveredBond = null"
+                        />
+                    </g>
+                </svg>
+    
+                <div class="tooltip-bar">
+                    <span v-if="hoveredBond">
+                        <strong>[[ hoveredBond.shortname ]] ([[ hoveredBond.secid ]])</strong> — YTM: [[ hoveredBond.y ]]% | Дюрация: [[ hoveredBond.x ]] лет | G-spread к кривой: [[ hoveredBond.spread_bp > 0 ? '+' + hoveredBond.spread_bp : hoveredBond.spread_bp ]] б.п.
+                    </span>
+                    <span v-else-if="errorMsg" style="color: var(--rose);">[[ errorMsg ]]</span>
+                    <span v-else style="color: var(--muted);">Наведите курсор на зеленую точку выпуска ОФЗ, чтобы увидеть его доходность, дюрацию и спред к теоретической КБД.</span>
+                </div>
             </div>
         </div>
 
