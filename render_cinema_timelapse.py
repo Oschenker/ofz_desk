@@ -1,4 +1,5 @@
 import datetime as dt
+import json
 import math
 import os
 import re
@@ -65,25 +66,49 @@ def smoothstep(t: float) -> float:
 
 
 def fetch_rgbi_series(date_from: dt.date, date_to: dt.date) -> dict[str, float]:
-    """Загружает историю индекса RGBI через единый клиент ISS MOEX."""
-    cols, rows = fetch_iss_block(
-        endpoint_path="history/engines/stock/markets/index/securities/RGBI.json",
-        block_name="history",
-        params={
-            "from": (date_from - dt.timedelta(days=10)).isoformat(),
-            "till": (date_to + dt.timedelta(days=5)).isoformat(),
-        },
-        paginate=True,
-    )
-    if not rows or "tradedate" not in cols or "close" not in cols:
-        return dict()
+    cache_file = Path(settings.BASE_DIR) / "media" / "rgbi_cache.json"
+    if cache_file.exists():
+        try:
+            cached = json.loads(cache_file.read_text(encoding="utf-8"))
+            if cached:
+                return cached
+        except Exception:
+            pass
 
-    i_d, i_c = cols.index("tradedate"), cols.index("close")
-    return {
-        str(r[i_d]): float(r[i_c])
-        for r in rows
-        if r[i_c] is not None
-    }
+    try:
+        cols, rows = fetch_iss_block(
+            endpoint_path="history/engines/stock/markets/index/securities/RGBI.json",
+            block_name="history",
+            params={
+                "from": (date_from - dt.timedelta(days=10)).isoformat(),
+                "till": (date_to + dt.timedelta(days=5)).isoformat(),
+            },
+            paginate=True,
+        )
+        if rows and "tradedate" in cols and "close" in cols:
+            i_d, i_c = cols.index("tradedate"), cols.index("close")
+            series = {str(r[i_d]): float(r[i_c]) for r in rows if r[i_c] is not None}
+            if series:
+                cache_file.parent.mkdir(parents=True, exist_ok=True)
+                cache_file.write_text(json.dumps(series), encoding="utf-8")
+                return series
+    except Exception as exc:
+        print(f"ISS MOEX недоступен ({exc}), используем расчетный индекс длинных ОФЗ из кривых БД...")
+
+    return dict()
+
+def calc_synthetic_long_ofz_price(c0: dict) -> float:
+    """Считает цену эталонной 8-летней ОФЗ с купоном 9.5% по кривой КБД из БД (аналог RGBI)."""
+    spot = c0.get("spot", list())
+    if not spot:
+        return 100.0
+    # Берем доходность на горизонте ~7 лет (28-й узел из 60 на сетке 0.25..15)
+    y_7y = float(spot[min(27, len(spot) - 1)]) / 100.0
+    coupon = 0.095
+    pv = sum((coupon / 2.0) * math.exp(-y_7y * (k * 0.5)) for k in range(1, 17))
+    pv += math.exp(-y_7y * 8.0)
+    return round(pv * 100.0, 2)
+
 
 
 def get_nearest_rgbi(rgbi_map: dict[str, float], target_date: dt.date) -> float:
