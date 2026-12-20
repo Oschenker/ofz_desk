@@ -280,8 +280,8 @@
                     </defs>
 
                     <!-- Подсветка квадрантов (левый - голубиный, правый - ястребиный) -->
-                    <rect :x="pPadL" :y="pPadT" :width="(phaseW - pPadL - pPadR)/2" :height="phaseH - pPadT - pPadB" fill="rgba(16, 185, 129, 0.04)" />
-                    <rect :x="phaseX(0)" :y="pPadT" :width="(phaseW - pPadL - pPadR)/2" :height="phaseH - pPadT - pPadB" fill="rgba(239, 68, 68, 0.04)" />
+                    <rect :x="pPadL" :y="pPadT" :width="Math.max(0, phaseX(0) - pPadL)" :height="phaseH - pPadT - pPadB" fill="rgba(16, 185, 129, 0.04)" />
+                    <rect :x="phaseX(0)" :y="pPadT" :width="Math.max(0, phaseW - pPadR - phaseX(0))" :height="phaseH - pPadT - pPadB" fill="rgba(239, 68, 68, 0.04)" />
 
                     <!-- Вертикальная ось X = 0 (нейтральная риторика) -->
                     <line :x1="phaseX(0)" :x2="phaseX(0)" :y1="pPadT" :y2="phaseH - pPadB" stroke="rgba(148, 163, 184, 0.35)" stroke-dasharray="4,4" />
@@ -753,7 +753,6 @@
                     pPadR: 20,
                     pPadT: 24,
                     pPadB: 28,
-                    phaseYTicks: new Array(-0.6, -0.4, -0.2, 0, 0.2, 0.4, 0.6),
                     syncState: { running: false, progress: 0, total: 0, current_date: "" },
                     syncPollId: null,
                     regressionStats: null,
@@ -841,26 +840,51 @@
                 },
                 phaseXBounds() {
                     if (!this.meetings || !this.meetings.length) {
-                        return { min: -0.6, max: 0.6 };
+                        return { min: -0.3, max: 0.5 };
                     }
-                    let maxAbs = 0.25;
+                    let minVal = -0.15;
+                    let maxVal = 0.25;
                     for (const m of this.meetings) {
-                        const a = Math.abs(Number(m.future_score) || 0);
-                        if (a > maxAbs) maxAbs = a;
+                        const v = Number(m.future_score) || 0;
+                        if (v < minVal) minVal = v;
+                        if (v > maxVal) maxVal = v;
                     }
-                    const bound = Math.min(0.85, Math.ceil((maxAbs + 0.05) * 10) / 10);
-                    return { min: -bound, max: bound };
+                    return {
+                        min: Math.floor((minVal - 0.05) * 10) / 10,
+                        max: Math.ceil((maxVal + 0.05) * 10) / 10,
+                    };
+                },
+                phaseYBounds() {
+                    if (!this.meetings || !this.meetings.length) {
+                        return { min: -0.3, max: 0.4 };
+                    }
+                    let minVal = -0.15;
+                    let maxVal = 0.25;
+                    for (const m of this.meetings) {
+                        const v = Number(m.current_score) || 0;
+                        if (v < minVal) minVal = v;
+                        if (v > maxVal) maxVal = v;
+                    }
+                    return {
+                        min: Math.floor((minVal - 0.05) * 10) / 10,
+                        max: Math.ceil((maxVal + 0.05) * 10) / 10,
+                    };
                 },
                 phaseXTicks() {
                     const { min, max } = this.phaseXBounds;
-                    const step = max > 0.6 ? 0.3 : 0.2;
+                    const step = 0.1;
                     const ticks = new Array();
-                    for (let x = -step; x >= min - 1e-6; x -= step) {
-                        ticks.unshift(Number(x.toFixed(1)));
-                    }
-                    ticks.push(0);
-                    for (let x = step; x <= max + 1e-6; x += step) {
+                    for (let x = Math.ceil(min * 10) / 10; x <= max + 1e-6; x += step) {
                         ticks.push(Number(x.toFixed(1)));
+                    }
+                    return ticks;
+                },
+                phaseYTicks() {
+                    const { min, max } = this.phaseYBounds;
+                    const step = 0.1;
+                    const ticks = new Array();
+                    for (let y = Math.ceil(min * 10) / 10; y <= max + 1e-6; y += step) {
+                        ticks.push(Number(y.toFixed(1)));
                     }
                     return ticks;
                 },
@@ -1077,9 +1101,16 @@
                     return padL + ratio * w;
                 },
                 phaseY(curScore) {
-                    const h = this.phaseH - this.pPadT - this.pPadB;
-                    const clamped = Math.max(-0.75, Math.min(0.75, curScore));
-                    return this.phaseH - this.pPadB - ((clamped + 0.75) / 1.5) * h;
+                    const bounds = this.phaseYBounds || { min: -0.3, max: 0.4 };
+                    const pH = Number(this.phaseH) || 440;
+                    const padT = Number(this.pPadT) || 24;
+                    const padB = Number(this.pPadB) || 28;
+                    const h = pH - padT - padB;
+
+                    const val = Number.isFinite(Number(curScore)) ? Number(curScore) : 0;
+                    const clamped = Math.max(bounds.min, Math.min(bounds.max, val));
+                    const ratio = (clamped - bounds.min) / Math.max(bounds.max - bounds.min, 0.1);
+                    return pH - padB - ratio * h;
                 },
                 getCsrfToken() {
                     const match = document.cookie.match(/csrftoken=([^;]+)/);
