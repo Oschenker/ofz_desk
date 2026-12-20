@@ -236,8 +236,12 @@
                 </div>
 
                 <div v-if="activeMeeting" class="quote-box">
-                    <strong>Сигнал ЦБ ([[ activeMeeting.date ]]):</strong> «[[ activeMeeting.quote ]]»
+                    <div><strong>Сигнал ЦБ ([[ activeMeeting.date ]]):</strong> «[[ activeMeeting.quote ]]»</div>
+                    <div v-if="activeMeeting.factors" style="margin-top: 6px; font-size: 12px; color: var(--amber);">
+                        Расчет индекса ([[ activeMeeting.score > 0 ? '+' + activeMeeting.score : activeMeeting.score ]]): [[ activeMeeting.factors.join(' | ') ]]
+                    </div>
                 </div>
+
             </div>
 
             <!-- Блок произвольной даты, внутридневного времени и сравнения -->
@@ -319,6 +323,10 @@
                     <label style="cursor: pointer; display: inline-flex; align-items: center; gap: 5px;">
                         <input type="checkbox" v-model="lockYAxis"> Фикс. шкала Y (11–22%)
                     </label>
+                    <button type="button" class="btn" @click="downloadSlidePng" style="color: #10b981; border-color: rgba(16, 185, 129, 0.45);">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                        Скачать слайд PNG
+                    </button>
                 </div>
             </div>
 
@@ -341,7 +349,7 @@
                 </span>
             </div>
 
-            <svg v-if="activeCurve" class="curve-svg" :viewBox="`0 0 ${svgW} ${svgH}`" preserveAspectRatio="none">
+            <svg ref="curveSvg" v-if="activeCurve" class="curve-svg" :viewBox="`0 0 ${svgW} ${svgH}`" preserveAspectRatio="none">
                 <!-- Горизонтальная сетка доходностей -->
                 <g v-for="tick in yTicks" :key="'y-' + tick">
                     <line
@@ -593,6 +601,110 @@
                     } finally {
                         this.loading = false;
                     }
+                },
+                downloadSlidePng() {
+                    const svgEl = this.$refs.curveSvg;
+                    if (!svgEl || !this.activeCurve) return;
+
+                    const serializer = new XMLSerializer();
+                    let svgStr = serializer.serializeToString(svgEl);
+                    if (!svgStr.includes('xmlns="http://w3.org"')) {
+                        svgStr = svgStr.replace('<svg', '<svg xmlns="http://w3.org"');
+                    }
+
+                    const svgBlob = new Blob([svgStr], { type: "image/svg+xml;charset=utf-8" });
+                    const url = URL.createObjectURL(svgBlob);
+                    const img = new Image();
+
+                    img.onload = () => {
+                        const W = 2400;
+                        const H = 1260;
+                        const canvas = document.createElement("canvas");
+                        canvas.width = W;
+                        canvas.height = H;
+                        const ctx = canvas.getContext("2d");
+
+                        // Фон слайда
+                        ctx.fillStyle = "#0b0e14";
+                        ctx.fillRect(0, 0, W, H);
+
+                        // Заголовок и ключевые метрики сверху
+                        const m = this.activeMeeting;
+                        const titleDate = this.mainCurve.actual_date;
+                        const krText = m ? ` | КС ЦБ: ${m.key_rate} (${m.decision})` : "";
+                        ctx.fillStyle = "#e6ebf5";
+                        ctx.font = "bold 40px Inter, sans-serif";
+                        ctx.fillText(`Кривая бескупонной доходности ОФЗ — ${titleDate}${krText}`, 80, 75);
+
+                        const spot3m = this.activeCurve.spot.at(0)?.toFixed(2);
+                        const spot10y = this.activeCurve.spot.at(-1)?.toFixed(2);
+                        const fwd2y = this.getRateAtTenor(this.activeCurve.forward, 2.0);
+                        const slopeStr = this.slopeBp > 0 ? `+${this.slopeBp}` : `${this.slopeBp}`;
+
+                        ctx.fillStyle = "#8492a6";
+                        ctx.font = "28px Inter, sans-serif";
+                        ctx.fillText(
+                            `Спот 3M: ${spot3m}%   |   Спот 10Y: ${spot10y}%   |   Форвард f(2Y): ${fwd2y}%   |   Наклон (10Y-3M): ${slopeStr} б.п.`,
+                            80,
+                            125
+                        );
+
+                        // Легенда линий
+                        ctx.fillStyle = "#3b82f6";
+                        ctx.fillRect(80, 152, 34, 6);
+                        ctx.fillStyle = "#cbd5e1";
+                        ctx.font = "24px Inter, sans-serif";
+                        ctx.fillText("Спот КБД S(t)", 126, 163);
+
+                        if (this.showForward) {
+                            ctx.fillStyle = "#f59e0b";
+                            ctx.fillRect(340, 152, 34, 6);
+                            ctx.fillStyle = "#cbd5e1";
+                            ctx.fillText("Мгновенный форвард f(t)", 386, 163);
+                        }
+                        if (this.compareCurve) {
+                            ctx.fillStyle = "#64748b";
+                            ctx.fillRect(720, 152, 34, 6);
+                            ctx.fillStyle = "#cbd5e1";
+                            ctx.fillText(`Сравнение (${this.compareCurve.actual_date})`, 766, 163);
+                        }
+                        if (this.showBonds) {
+                            ctx.fillStyle = "#10b981";
+                            ctx.beginPath();
+                            ctx.arc(1090, 155, 9, 0, Math.PI * 2);
+                            ctx.fill();
+                            ctx.fillStyle = "#cbd5e1";
+                            ctx.fillText("Выпуски ОФЗ-ПД", 1112, 163);
+                        }
+
+                        // Сам график SVG
+                        ctx.drawImage(img, 60, 190, W - 120, 820);
+
+                        // Нижняя плашка с цитатой и расшифровкой индекса
+                        if (m) {
+                            ctx.fillStyle = "#131823";
+                            ctx.fillRect(80, 1035, W - 160, 175);
+                            ctx.fillStyle = "#3b82f6";
+                            ctx.fillRect(80, 1035, 8, 175);
+
+                            ctx.fillStyle = "#f59e0b";
+                            ctx.font = "bold 26px Inter, sans-serif";
+                            const factorsStr = m.factors ? ` (${m.factors.join("; ")})` : "";
+                            ctx.fillText(`Риторика ЦБ [${m.tag}]: ${factorsStr}`, 115, 1080);
+
+                            ctx.fillStyle = "#e6ebf5";
+                            ctx.font = "25px Inter, sans-serif";
+                            ctx.fillText(`«${m.quote.slice(0, 135)}${m.quote.length > 135 ? "..." : ""}»`, 115, 1130);
+                        }
+
+                        URL.revokeObjectURL(url);
+                        const link = document.createElement("a");
+                        link.download = `ofz_curve_${titleDate}.png`;
+                        link.href = canvas.toDataURL("image/png");
+                        link.click();
+                    };
+
+                    img.src = url;
                 },
             },
         }).mount("#app");
