@@ -1,4 +1,5 @@
 # Create your views here.
+import threading
 from datetime import date, timedelta
 
 import numpy as np
@@ -202,7 +203,7 @@ class RunCycleNowView(LoginRequiredMixin, View):
     login_url = reverse_lazy("ofz_login")
 
     def post(self, request):
-        run_ofz_step()
+        threading.Thread(target=run_ofz_step, daemon=True).start()
         return redirect("ofz_dashboard")
 
 
