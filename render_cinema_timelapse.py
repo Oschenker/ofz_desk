@@ -20,6 +20,7 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "myproject.settings")
 django.setup()
 
 from django.conf import settings
+
 from ofz_desk.models import CbrMeetingRelease
 from ofz_desk.rhetoric_nlp import _classify_sentence_cbr, _extract_clean_body
 
@@ -321,7 +322,12 @@ def render_hologram_charts(
     return overlay
 
 
-def render_cinema_video(output_path: Path):
+def render_cinema_video(output_path: Path | None = None) -> Path:
+
+    if output_path is None:
+        output_path = Path(settings.BASE_DIR) / "media" / "ofz_cinema_timelapse.mp4"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
     releases = list(CbrMeetingRelease.objects.exclude(curve_t0_json=dict()).order_by("meeting_date"))
     if len(releases) < 2:
         print("Недостаточно данных в CbrMeetingRelease.")
@@ -364,7 +370,7 @@ def render_cinema_video(output_path: Path):
     }
 
     tmp_dir = Path(tempfile.mkdtemp(prefix="ofz_cinema_"))
-    clips_dir = BASE_DIR / "media" / "clips"
+    clips_dir = Path(settings.BASE_DIR) / "media" / "clips"
     frame_counter = 0
 
     def save_frame(img: Image.Image):
@@ -493,6 +499,7 @@ def render_cinema_video(output_path: Path):
         )
         subprocess.run(cmd, check=True)
         print(f"Готово! Видео сохранено: {output_path}")
+        return output_path
 
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
