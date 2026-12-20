@@ -604,17 +604,23 @@
                 },
                 downloadSlidePng() {
                     const svgEl = this.$refs.curveSvg;
-                    if (!svgEl || !this.activeCurve) return;
-
-                    const serializer = new XMLSerializer();
-                    let svgStr = serializer.serializeToString(svgEl);
-                    if (!svgStr.includes('xmlns="http://w3.org"')) {
-                        svgStr = svgStr.replace('<svg', '<svg xmlns="http://w3.org"');
+                    if (!svgEl || !this.activeCurve) {
+                        console.warn("SVG или данные кривой не найдены", svgEl, this.activeCurve);
+                        return;
                     }
 
-                    const svgBlob = new Blob([svgStr], { type: "image/svg+xml;charset=utf-8" });
-                    const url = URL.createObjectURL(svgBlob);
+                    const clone = svgEl.cloneNode(true);
+                    clone.setAttribute("xmlns", "http://" + "www.w3.org/2000/svg");
+                    clone.setAttribute("width", String(this.svgW));
+                    clone.setAttribute("height", String(this.svgH));
+
+                    const svgStr = new XMLSerializer().serializeToString(clone);
+                    const svgBase64 = "data:image/svg+xml;base64," + btoa(unescape(encodeURIComponent(svgStr)));
                     const img = new Image();
+
+                    img.onerror = (err) => {
+                        console.error("Ошибка рендера SVG в Image:", err);
+                    };
 
                     img.onload = () => {
                         const W = 2400;
@@ -624,16 +630,14 @@
                         canvas.height = H;
                         const ctx = canvas.getContext("2d");
 
-                        // Фон слайда
                         ctx.fillStyle = "#0b0e14";
                         ctx.fillRect(0, 0, W, H);
 
-                        // Заголовок и ключевые метрики сверху
                         const m = this.activeMeeting;
                         const titleDate = this.mainCurve.actual_date;
                         const krText = m ? ` | КС ЦБ: ${m.key_rate} (${m.decision})` : "";
                         ctx.fillStyle = "#e6ebf5";
-                        ctx.font = "bold 40px Inter, sans-serif";
+                        ctx.font = "bold 40px sans-serif";
                         ctx.fillText(`Кривая бескупонной доходности ОФЗ — ${titleDate}${krText}`, 80, 75);
 
                         const spot3m = this.activeCurve.spot.at(0)?.toFixed(2);
@@ -642,18 +646,17 @@
                         const slopeStr = this.slopeBp > 0 ? `+${this.slopeBp}` : `${this.slopeBp}`;
 
                         ctx.fillStyle = "#8492a6";
-                        ctx.font = "28px Inter, sans-serif";
+                        ctx.font = "28px sans-serif";
                         ctx.fillText(
                             `Спот 3M: ${spot3m}%   |   Спот 10Y: ${spot10y}%   |   Форвард f(2Y): ${fwd2y}%   |   Наклон (10Y-3M): ${slopeStr} б.п.`,
                             80,
                             125
                         );
 
-                        // Легенда линий
                         ctx.fillStyle = "#3b82f6";
                         ctx.fillRect(80, 152, 34, 6);
                         ctx.fillStyle = "#cbd5e1";
-                        ctx.font = "24px Inter, sans-serif";
+                        ctx.font = "24px sans-serif";
                         ctx.fillText("Спот КБД S(t)", 126, 163);
 
                         if (this.showForward) {
@@ -677,10 +680,8 @@
                             ctx.fillText("Выпуски ОФЗ-ПД", 1112, 163);
                         }
 
-                        // Сам график SVG
                         ctx.drawImage(img, 60, 190, W - 120, 820);
 
-                        // Нижняя плашка с цитатой и расшифровкой индекса
                         if (m) {
                             ctx.fillStyle = "#131823";
                             ctx.fillRect(80, 1035, W - 160, 175);
@@ -688,23 +689,29 @@
                             ctx.fillRect(80, 1035, 8, 175);
 
                             ctx.fillStyle = "#f59e0b";
-                            ctx.font = "bold 26px Inter, sans-serif";
+                            ctx.font = "bold 26px sans-serif";
                             const factorsStr = m.factors ? ` (${m.factors.join("; ")})` : "";
                             ctx.fillText(`Риторика ЦБ [${m.tag}]: ${factorsStr}`, 115, 1080);
 
                             ctx.fillStyle = "#e6ebf5";
-                            ctx.font = "25px Inter, sans-serif";
+                            ctx.font = "25px sans-serif";
                             ctx.fillText(`«${m.quote.slice(0, 135)}${m.quote.length > 135 ? "..." : ""}»`, 115, 1130);
                         }
 
-                        URL.revokeObjectURL(url);
-                        const link = document.createElement("a");
-                        link.download = `ofz_curve_${titleDate}.png`;
-                        link.href = canvas.toDataURL("image/png");
-                        link.click();
+                        canvas.toBlob((blob) => {
+                            if (!blob) return;
+                            const dlUrl = URL.createObjectURL(blob);
+                            const link = document.createElement("a");
+                            link.href = dlUrl;
+                            link.download = `ofz_curve_${titleDate}.png`;
+                            document.body.appendChild(link);
+                            link.click();
+                            document.body.removeChild(link);
+                            setTimeout(() => URL.revokeObjectURL(dlUrl), 1000);
+                        }, "image/png");
                     };
 
-                    img.src = url;
+                    img.src = svgBase64;
                 },
             },
         }).mount("#app");
