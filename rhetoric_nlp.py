@@ -404,6 +404,58 @@ def _extract_clean_body(raw_text: str) -> str:
             end_idx = pos
     return raw_text[start_idx:end_idx]
 
+
+def _build_tfidf_row(tokens: list[str], vocab_idx: dict[str, int], idf: np.ndarray) -> np.ndarray:
+    """Строит L2-нормированную строку TF-IDF для одного документа по готовому словарю."""
+    n_features = len(vocab_idx)
+    row = np.zeros(n_features, dtype=np.float64)
+    if not tokens:
+        return row
+    tf_counts = Counter(tokens)
+    doc_len = float(len(tokens))
+    for tok, cnt in tf_counts.items():
+        j = vocab_idx.get(tok)
+        if j is not None:
+            row[j] = (cnt / doc_len) * idf[j]
+    row_norm = float(np.linalg.norm(row))
+    if row_norm > 1e-9:
+        row /= row_norm
+    return row
+
+
+def _extract_top_signals(
+    clean_body: str,
+    tfidf_row: np.ndarray,
+    weights_bp: np.ndarray,
+    vocab: list[str],
+    global_pretty: dict[str, str],
+    scale_factor: float,
+) -> list[dict]:
+    """Извлекает до 4 самых весомых n-грамм релиза и находит соответствующие предложения."""
+    contrib = tfidf_row * weights_bp
+    top_idx = np.argsort(np.abs(contrib))[::-1][:4]
+    sentences = re.split(r"(?<=[.!?])\s+", re.sub(r"\s+", " ", clean_body))
+
+    signals = []
+    for j in top_idx:
+        if abs(contrib[j]) < 0.15:
+            continue
+        phrase_readable = global_pretty.get(vocab[j], vocab[j])
+        stem_words = vocab[j].split()
+        matched_sent = ""
+        for s in sentences:
+            s_low = s.lower()
+            if all(sw in s_low for sw in stem_words):
+                matched_sent = s.strip()
+                break
+        signals.append({
+            "sentence": matched_sent or phrase_readable,
+            "section": f"TF-IDF: «{phrase_readable}»",
+            "weight": round(float(contrib[j]) / scale_factor, 2),
+            "polarity": "hawkish" if contrib[j] > 0 else "dovish",
+        })
+    return signals
+
 # Составные макро-сущности: (регулярка_определения_и_сущности, человекочитаемое_имя)
 _ASPECT_ENTITIES = [
     (r"инфляционн\w*\s+ожидани\w*", "инфляционные ожидания"),
