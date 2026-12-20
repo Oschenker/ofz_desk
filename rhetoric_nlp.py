@@ -59,6 +59,7 @@ _OUTLOOK_PARA_MARKERS = (
     r"на\s+среднесрочном\s+горизонте",
 )
 
+
 def _classify_tag(score: float) -> str:
     if score >= 0.35:
         return "Жесткий ястреб"
@@ -121,11 +122,6 @@ def _classify_sentence_cbr(sent_lower: str) -> tuple[int, list[str]]:
 
 
 def score_and_highlight_release(raw_text: str, rate_delta_bps: int = 0) -> dict:
-    """
-    Разделяет текст пресс-релиза ЦБ на две ортогональные компоненты:
-    1) Future Outlook (ось X) — Forward Guidance, баланс среднесрочных рисков и бюджетный сигнал;
-    2) Current Stance (ось Y) — оценка текущей инфляции, спроса, кредитования и ДКУ.
-    """
     clean_body = _extract_clean_body(raw_text)
     if not clean_body.strip():
         fallback = round(max(-1.0, min(1.0, rate_delta_bps / 200.0)), 3)
@@ -210,17 +206,17 @@ def score_and_highlight_release(raw_text: str, rate_delta_bps: int = 0) -> dict:
 
 
 def recalculate_all_rhetoric() -> int:
-    """Пересчитывает скоринг для всех релизов, сохраненных в БД."""
     releases = list(CbrMeetingRelease.objects.all())
     for rel in releases:
         res = score_and_highlight_release(rel.raw_text, rel.rate_delta_bps)
         rel.future_outlook_score = res.get("score", 0.0)
+        rel.current_stance_score = res.get("current_score", 0.0)
         rel.regime_tag = res.get("tag", "")
         rel.matched_signals = res.get("signals", list())
 
     if releases:
         CbrMeetingRelease.objects.bulk_update(
-            releases, ("future_outlook_score", "regime_tag", "matched_signals")
+            releases, ("future_outlook_score", "current_stance_score", "regime_tag", "matched_signals")
         )
     return len(releases)
 
