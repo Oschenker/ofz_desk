@@ -63,6 +63,10 @@ class CbrRhetoricAnalyzer:
         (r"более\s+стимулирующ(ей|ая)\s+бюджетн", 1.0, "hawkish"),
         (r"(текущий\s+рост\s+цен|инфляционное\s+давление)\s+(продолжает\s+снижаться|замедляется)", -1.0, "dovish"),
         (r"охлаждени[ея]\s+кредитной\s+активности", -0.8, "dovish"),
+        (r"текущее\s+ценовое\s+давление\s+(существенно\s+)?усилилось", 1.2, "hawkish"),
+        (r"инфляционные\s+ожидания\s+остаются\s+высокими", 1.0, "hawkish"),
+        (r"проинфляционные\s+риски\s+выросли\s+и\s+преобладают", 1.4, "hawkish"),
+        (r"устойчивый\s+рост\s+цен\s+не\s+снижается", 1.1, "hawkish"),
     ]
 
     def analyze(self, raw_text: str, rate_delta_bps: int = 0) -> dict:
@@ -186,22 +190,31 @@ def _fetch_cbr_keyrate_history(date_from: date, date_to: date) -> dict[date, flo
     return daily
 
 
+KNOWN_CBR_MEETING_DATES = [
+    "2023-07-21", "2023-08-15", "2023-09-15", "2023-10-27", "2023-12-15",
+    "2024-02-16", "2024-03-22", "2024-04-26", "2024-06-07", "2024-07-26",
+    "2024-09-13", "2024-10-25", "2024-12-20",
+    "2025-02-14", "2025-03-21", "2025-04-25", "2025-06-06", "2025-07-25",
+    "2025-09-12", "2025-10-24", "2025-12-19",
+    "2026-02-13", "2026-03-20", "2026-04-24", "2026-06-19", "2026-07-24",
+    "2026-09-11", "2026-10-23", "2026-12-18",
+]
+
 def _discover_cbr_meetings(date_from: date, date_to: date) -> list[dict]:
     """
-    Собирает список заседаний СД ЦБ (как с изменением ставки, так и с сохранением),
-    проверяя архив релизов cbr.ru/press/keypr/ и таблицу ключевой ставки.
+    Собирает все заседания СД ЦБ (как со сменой ставки, так и с паузами)
+    по таблице ключевой ставки и календарю плановых заседаний ЦБ.
     """
     daily_rates = _fetch_cbr_keyrate_history(date_from - timedelta(days=14), date_to)
     sorted_days = sorted(daily_rates.keys())
 
-    # 1. Находим даты смены ставки (заседание проходит в пятницу перед понедельником вступления в силу)
+    # 1. Находим даты смены ставки по таблице KeyRate
     rate_changes: dict[date, tuple[float, int]] = {}
     for idx in range(1, len(sorted_days)):
         d_cur = sorted_days[idx]
         r_cur = daily_rates[d_cur]
         r_prev = daily_rates[sorted_days[idx - 1]]
         if abs(r_cur - r_prev) > 1e-4:
-            # Ищем ближайшую пятницу (обычно за 3 дня до понедельника)
             meeting_d = d_cur
             for back in range(1, 5):
                 cand = d_cur - timedelta(days=back)
@@ -211,24 +224,14 @@ def _discover_cbr_meetings(date_from: date, date_to: date) -> list[dict]:
             delta_bps = int(round((r_cur - r_prev) * 100))
             rate_changes[meeting_d] = (r_cur, delta_bps)
 
-    # 2. Дополняем датами из архива пресс-релизов ЦБ (чтобы захватить заседания с паузой)
+    # 2. Добавляем все плановые заседания СД ЦБ (включая паузы) в диапазоне дат
     discovered_dates = set(rate_changes.keys())
-    try:
-        arch_resp = requests.get(
-            "https://www.cbr.ru/press/keypr/",
-            headers={"User-Agent": "Mozilla/5.0"},
-            timeout=20,
-            verify=getattr(settings, "CA_PATH", True),
-        )
-        if arch_resp.ok:
-            for m in re.finditer(r"file=(\d{2})(\d{2})(\d{4})_\d+key\.htm", arch_resp.text):
-                d_cand = date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
-                if date_from <= d_cand <= date_to:
-                    discovered_dates.add(d_cand)
-    except Exception as exc:
-        logger.warning("Не удалось прочитать индекс архива cbr.ru/press/keypr/: %s", exc)
+    for d_str in KNOWN_CBR_MEETING_DATES:
+        d_obj = date.fromisoformat(d_str)
+        if date_from <= d_obj <= date_to:
+            discovered_dates.add(d_obj)
 
-    # 3. Также добавляем уже сохраненные в БД даты
+    # 3. Добавляем уже сохраненные в БД даты
     for existing_d in CbrMeetingRelease.objects.filter(
         meeting_date__gte=date_from, meeting_date__lte=date_to
     ).values_list("meeting_date", flat=True):
@@ -239,11 +242,13 @@ def _discover_cbr_meetings(date_from: date, date_to: date) -> list[dict]:
         if m_date in rate_changes:
             kr, delta = rate_changes[m_date]
         else:
-            # Берем ставку, действовавшую в ближайший рабочий день после заседания
             after_days = [d for d in sorted_days if d >= m_date]
-            kr = daily_rates[after_days[0]] if after_days else (
-                daily_rates[sorted_days[-1]] if sorted_days else 0.0
-            )
+            if after_days:
+                kr = daily_rates.get(next(iter(after_days)), 0.0)
+            elif sorted_days:
+                kr = daily_rates.get(sorted_days[-1], 0.0)
+            else:
+                kr = 0.0
             delta = 0
 
         meetings.append({
