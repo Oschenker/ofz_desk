@@ -773,22 +773,26 @@
                 },
                 phaseXBounds() {
                     if (!this.meetings || !this.meetings.length) {
-                        return { min: -3.5, max: 3.5 };
+                        return { min: -0.6, max: 0.6 };
                     }
-                    let maxAbs = 3.0;
+                    let maxAbs = 0.25;
                     for (const m of this.meetings) {
                         const a = Math.abs(m.score || 0);
                         if (a > maxAbs) maxAbs = a;
                     }
-                    const bound = Math.ceil((maxAbs + 0.4) * 2) / 2;
+                    const bound = Math.ceil((maxAbs + 0.05) * 10) / 10;
                     return { min: -bound, max: bound };
                 },
                 phaseXTicks() {
                     const { min, max } = this.phaseXBounds;
-                    const step = max > 4.0 ? 2 : 1;
+                    const step = max > 0.6 ? 0.3 : 0.2;
                     const ticks = new Array();
-                    for (let x = Math.ceil(min); x <= Math.floor(max); x += step) {
-                        ticks.push(x);
+                    for (let x = -step; x >= min - 1e-6; x -= step) {
+                        ticks.unshift(Number(x.toFixed(1)));
+                    }
+                    ticks.push(0);
+                    for (let x = step; x <= max + 1e-6; x += step) {
+                        ticks.push(Number(x.toFixed(1)));
                     }
                     return ticks;
                 },
