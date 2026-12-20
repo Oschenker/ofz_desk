@@ -239,6 +239,87 @@ KNOWN_CBR_MEETING_DATES = (
 )
 
 
+def upsert_single_cbr_meeting(
+    meeting_date: date,
+    release_time: str = "13:30",
+    manual_url: str = "",
+) -> CbrMeetingRelease:
+    """
+    Добавляет или обновляет одно конкретное заседание СД ЦБ по заданной дате и времени (ЧЧ:ММ),
+    загружает его текст с cbr.ru и кривые КБД с https://moex.com.
+    """
+    clean_hhmm = release_time.replace(":", "").strip()[:4].ljust(4, "0")
+    ddmmyyyy = meeting_date.strftime("%d%m%Y")
+    base = "https://www.cbr.ru/press/pr/"
+
+    candidates = list()
+    if manual_url.strip():
+        candidates.append(manual_url.strip())
+    candidates.extend([
+        f"{base}?file={ddmmyyyy}_{clean_hhmm}00key.htm",
+        f"{base}?file={ddmmyyyy}_{clean_hhmm}00key_rate.htm",
+    ])
+
+    headers = {"User-Agent": "Mozilla/5.0"}
+    ca_verify = getattr(settings, "CA_PATH", True)
+
+    found_url = ""
+    found_text = ""
+    for u in candidates:
+        try:
+            resp = requests.get(u, headers=headers, timeout=15, verify=ca_verify)
+            if resp.ok and "Банк России" in resp.text and "ключевую ставку" in resp.text.lower():
+                found_url = u
+                found_text = _strip_html(resp.text)
+                break
+        except Exception:
+            continue
+
+    # Подтягиваем фактическую ставку и дельту вокруг этой даты из таблицы KeyRate ЦБ
+    daily_rates = _fetch_cbr_keyrate_history(
+        meeting_date - timedelta(days=10),
+        min(meeting_date + timedelta(days=7), date.today()),
+    )
+    sorted_days = sorted(daily_rates.keys())
+    before_days = [d for d in sorted_days if d <= meeting_date]
+    after_days = [d for d in sorted_days if d > meeting_date]
+
+    prev_rate = daily_rates[before_days[-1]] if before_days else 0.0
+    new_rate = daily_rates[after_days[0]] if after_days else prev_rate
+    delta_bps = round((new_rate - prev_rate) * 100)
+
+    obj, _ = CbrMeetingRelease.objects.get_or_create(
+        meeting_date=meeting_date,
+        defaults={"key_rate": new_rate, "rate_delta_bps": delta_bps},
+    )
+    obj.release_time = f"{clean_hhmm[:2]}:{clean_hhmm[2:]}"
+    obj.key_rate = new_rate
+    obj.rate_delta_bps = delta_bps
+
+    if found_text:
+        obj.source_url = found_url
+        obj.raw_text = found_text
+
+    res = score_and_highlight_release(obj.raw_text, obj.rate_delta_bps)
+    obj.rhetoric_score = res.get("score", 0.0)
+    obj.regime_tag = res.get("tag", "")
+    obj.matched_signals = res.get("signals", list())
+
+    try:
+        obj.curve_t0_json = fetch_moex_zcyc_on_date(meeting_date)
+    except Exception as exc:
+        logger.warning("Нет КБД MOEX на %s: %s", meeting_date, exc)
+
+    if (meeting_date + timedelta(days=30)) <= date.today():
+        try:
+            obj.curve_t30_json = fetch_moex_zcyc_on_date(meeting_date + timedelta(days=30))
+        except Exception as exc:
+            logger.warning("Нет КБД MOEX на %s + 30d: %s", meeting_date, exc)
+
+    obj.save()
+    return obj
+
+
 def _discover_cbr_meetings(date_from: date, date_to: date) -> list[dict]:
     daily_rates = _fetch_cbr_keyrate_history(date_from - timedelta(days=14), date_to)
     sorted_days = sorted(daily_rates.keys())
@@ -352,7 +433,7 @@ def _run_sync_background(years_back: int = 3):
             obj.rate_delta_bps = item.get("rate_delta_bps", 0)
 
             if not obj.raw_text:
-                src_url, text = _download_release_text(m_date)
+                src_url, text = upsert_single_cbr_meeting(m_date, release_time=obj.release_time)
                 if text:
                     obj.source_url = src_url
                     obj.raw_text = text

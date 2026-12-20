@@ -22,6 +22,7 @@ from ofz_desk.models import (
 from ofz_desk.rhetoric_nlp import (
     get_sync_status,
     start_cbr_sync_thread,
+    upsert_single_cbr_meeting,
 )
 from ofz_desk.services import run_ofz_step
 
@@ -95,6 +96,7 @@ def _serialize_db_releases() -> list[dict]:
         delta_str = "Пауза" if r.rate_delta_bps == 0 else f"{r.rate_delta_bps:+d} б.п."
         result.append({
             "date": r.meeting_date.isoformat(),
+            "release_time": r.release_time,
             "key_rate": f"{r.key_rate:.2f}%",
             "key_rate_num": r.key_rate,
             "rate_delta_bps": r.rate_delta_bps,
@@ -316,3 +318,37 @@ class SyncCbrReleasesApiView(LoginRequiredMixin, View):
         status = get_sync_status()
         status["started"] = started
         return JsonResponse(status)
+
+
+class ManageCbrMeetingApiView(LoginRequiredMixin, View):
+    login_url = reverse_lazy("ofz_login")
+
+    def post(self, request):
+        action = request.POST.get("action", "upsert").strip()
+        date_str = request.POST.get("meeting_date", "").strip()
+        release_time = request.POST.get("release_time", "13:30").strip()
+        manual_url = request.POST.get("source_url", "").strip()
+
+        try:
+            m_date = date.fromisoformat(date_str)
+        except ValueError:
+            return JsonResponse({"error": "Укажите корректную дату заседания (YYYY-MM-DD)"}, status=400)
+
+        if action == "delete":
+            CbrMeetingRelease.objects.filter(meeting_date=m_date).delete()
+            return JsonResponse({"meetings": _serialize_db_releases()})
+
+        try:
+            obj = upsert_single_cbr_meeting(
+                meeting_date=m_date,
+                release_time=release_time,
+                manual_url=manual_url,
+            )
+        except Exception as exc:
+            return JsonResponse({"error": str(exc)}, status=500)
+
+        return JsonResponse({
+            "saved_date": obj.meeting_date.isoformat(),
+            "has_text": bool(obj.raw_text),
+            "meetings": _serialize_db_releases(),
+        })

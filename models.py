@@ -98,6 +98,7 @@ class TradeTransaction(models.Model):
 class CbrMeetingRelease(models.Model):
 
     meeting_date = models.DateField(unique=True, db_index=True)
+    release_time = models.CharField(max_length=8, default="13:30", help_text="Время публикации релиза (ЧЧ:ММ, например 13:30 или 10:30)")
     key_rate = models.FloatField(help_text="Ключевая ставка после заседания, %")
     rate_delta_bps = models.IntegerField(default=0, help_text="Изменение ставки на заседании, б.п.")
     rhetoric_score = models.FloatField(default=0.0, db_index=True, help_text="Координата X фазовой плоскости")

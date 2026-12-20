@@ -4,6 +4,7 @@ from ofz_desk.views import (
     CurveAnalyticsView,
     CurveHistoryApiView,
     DashboardView,
+    ManageCbrMeetingApiView,
     OfzLoginView,
     RecalculateRhetoricApiView,
     RunCycleNowView,
@@ -20,4 +21,5 @@ urlpatterns = [
     path("api/curve-history/", CurveHistoryApiView.as_view(), name="ofz_curve_history_api"),
     path("api/sync-releases/", SyncCbrReleasesApiView.as_view(), name="ofz_sync_releases_api"),
     path("api/recalc-rhetoric/", RecalculateRhetoricApiView.as_view(), name="ofz_recalc_rhetoric_api"),
+    path("api/manage-meeting/", ManageCbrMeetingApiView.as_view(), name="ofz_manage_meeting_api"),
 ]

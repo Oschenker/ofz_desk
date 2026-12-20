@@ -623,6 +623,23 @@
                     </div>
                     <input type="range" min="-365" max="0" v-model.number="dayOffset" @change="applyOffsetDate">
                 </div>
+
+                <!-- Блок управления реестром заседаний (в самом низу карточки) -->
+                <div style="margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(148, 163, 184, 0.14);">
+                    <div style="font-size: 11px; text-transform: uppercase; color: var(--muted); margin-bottom: 8px;">
+                        Реестр заседаний СД ЦБ (добавить / скачать текст по времени)
+                    </div>
+                    <div class="row">
+                        <input type="date" v-model="formMeetingDate" title="Дата заседания">
+                        <input type="time" v-model="formReleaseTime" style="background: var(--bg); border: 1px solid rgba(59, 130, 246, 0.35); color: var(--text); padding: 7px 10px; border-radius: 6px;" title="Время выхода релиза (обычно 13:30, внеочередные 10:30)">
+                        <button type="button" class="btn" :disabled="savingMeeting" @click="saveMeetingRecord" style="color: #10b981; border-color: rgba(16, 185, 129, 0.45);">
+                            [[ savingMeeting ? 'Загрузка...' : '+ Добавить / Скачать текст' ]]
+                        </button>
+                        <button v-if="activeMeeting" type="button" class="btn" @click="deleteMeetingRecord(activeMeeting.date)" style="color: #ef4444; border-color: rgba(239, 68, 68, 0.4);">
+                            Удалить [[ activeMeeting.date ]]
+                        </button>
+                    </div>
+                </div>
             </div>
         </div>
 
@@ -701,6 +718,10 @@
                     showP30: true,
                     showP60: false,
                     highlightedHtml: "",
+                    formMeetingDate: "",
+                    formReleaseTime: "13:30",
+                    formSourceUrl: "",
+                    savingMeeting: false,
                 };
             },
             computed: {
@@ -818,7 +839,10 @@
                         .join(" ");
                 },
                 selectMeeting(idx) {
-                    this.selectedDate = this.meetings.at(idx).date;
+                    const m = this.meetings.at(idx);
+                    this.selectedDate = m.date;
+                    this.formMeetingDate = m.date;
+                    this.formReleaseTime = m.release_time || "13:30";
                     this.selectedSnapshotId = "";
                     this.dayOffset = 0;
                     this.fetchCurveData();
@@ -991,7 +1015,6 @@
                             setTimeout(() => URL.revokeObjectURL(dlUrl), 1000);
                         }, "image/png");
                     };
-
                     img.src = svgBase64;
                 },
                 phaseX(score) {
@@ -1049,6 +1072,51 @@
                         this.errorMsg = err.response?.data?.error || "Ошибка пересчета NLP-индекса";
                     } finally {
                         this.recalculating = false;
+                    }
+                },
+                async saveMeetingRecord() {
+                    if (!this.formMeetingDate || this.savingMeeting) return;
+                    this.savingMeeting = true;
+                    this.errorMsg = "";
+                    try {
+                        const form = new URLSearchParams();
+                        form.append("action", "upsert");
+                        form.append("meeting_date", this.formMeetingDate);
+                        form.append("release_time", this.formReleaseTime || "13:30");
+                        form.append("source_url", this.formSourceUrl || "");
+
+                        const resp = await axios.post("{% url 'ofz_manage_meeting_api' %}", form, {
+                            headers: { "X-CSRFToken": this.getCsrfToken() },
+                        });
+                        if (resp.data.meetings) {
+                            this.meetings = resp.data.meetings;
+                            this.selectedDate = resp.data.saved_date;
+                            this.fetchCurveData();
+                        }
+                        if (!resp.data.has_text) {
+                            this.errorMsg = "Заседание сохранено, но текст по этому времени на cbr.ru не найден — попробуйте другое время (например, 10:30 или 15:00).";
+                        }
+                    } catch (err) {
+                        this.errorMsg = err.response?.data?.error || "Ошибка сохранения заседания";
+                    } finally {
+                        this.savingMeeting = false;
+                    }
+                },
+                async deleteMeetingRecord(dateStr) {
+                    if (!dateStr) return;
+                    const form = new URLSearchParams();
+                    form.append("action", "delete");
+                    form.append("meeting_date", dateStr);
+
+                    const resp = await axios.post("{% url 'ofz_manage_meeting_api' %}", form, {
+                        headers: { "X-CSRFToken": this.getCsrfToken() },
+                    });
+                    if (resp.data.meetings) {
+                        this.meetings = resp.data.meetings;
+                        if (this.selectedDate === dateStr && this.meetings.length) {
+                            this.selectedDate = this.meetings.at(-1).date;
+                            this.fetchCurveData();
+                        }
                     }
                 },
             },
