@@ -244,18 +244,24 @@ def _discover_cbr_meetings(date_from: date, date_to: date) -> list[dict]:
     sorted_days = sorted(daily_rates.keys())
 
     rate_changes: dict[date, tuple[float, int]] = dict()
+    known_objs = [date.fromisoformat(s) for s in KNOWN_CBR_MEETING_DATES]
+
     for idx in range(1, len(sorted_days)):
         d_cur = sorted_days[idx]
         r_cur = daily_rates[d_cur]
         r_prev = daily_rates[sorted_days[idx - 1]]
         if abs(r_cur - r_prev) > 1e-4:
-            meeting_d = d_cur
-            for back in range(1, 5):
-                cand = d_cur - timedelta(days=back)
-                if cand.weekday() == 4:
-                    meeting_d = cand
-                    break
-            delta_bps = int(round((r_cur - r_prev) * 100))
+            near_known = [kd for kd in known_objs if 0 <= (d_cur - kd).days <= 5]
+            if near_known:
+                meeting_d = near_known[-1]
+            else:
+                meeting_d = d_cur
+                for back in range(1, 5):
+                    cand = d_cur - timedelta(days=back)
+                    if cand.weekday() == 4:
+                        meeting_d = cand
+                        break
+            delta_bps = round((r_cur - r_prev) * 100)
             rate_changes[meeting_d] = (r_cur, delta_bps)
 
     discovered_dates = set(rate_changes.keys())
