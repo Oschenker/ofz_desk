@@ -4,6 +4,7 @@ from datetime import date, timedelta
 import aiohttp
 import numpy as np
 import requests
+from django.conf import settings
 from scipy.optimize import brentq, least_squares
 
 MOEX_ZCYC_A_NODES = np.array([0.0, 0.6, 1.5, 3.0, 5.2, 8.2, 12.1, 17.1, 23.6], dtype=np.float64)
@@ -316,7 +317,7 @@ def fetch_moex_zcyc_on_date(target_date: date | None = None, max_lookback_days: 
         if d is not None:
             req_params["date"] = d.isoformat()
 
-        resp = requests.get(url, params=req_params, timeout=15)
+        resp = requests.get(url, params=req_params, timeout=15, verify=getattr(settings, "CA_PATH", True),)
         resp.raise_for_status()
         payload = resp.json()
 
