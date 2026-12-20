@@ -20,8 +20,8 @@ from ofz_desk.models import (
     TradeTransaction,
 )
 from ofz_desk.rhetoric_nlp import (
+    fit_empirical_rhetoric_weights,
     get_sync_status,
-    recalculate_all_rhetoric,
     start_cbr_sync_thread,
 )
 from ofz_desk.services import run_ofz_step
@@ -333,8 +333,10 @@ class RecalculateRhetoricApiView(LoginRequiredMixin, View):
     login_url = reverse_lazy("ofz_login")
 
     def post(self, request):
-        updated = recalculate_all_rhetoric()
+        target_metric = request.POST.get("target", "d_fwd_3y").strip()
+        reg_stats = fit_empirical_rhetoric_weights(alpha=3.0, target_metric=target_metric)
         return JsonResponse({
-            "updated": updated,
+            "regression_stats": reg_stats,
             "meetings": _serialize_db_releases(),
         })
+
