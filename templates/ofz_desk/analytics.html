@@ -190,17 +190,18 @@
     <div class="topbar">
         <div>
             <strong>OFZ YIELD CURVE DESK</strong>
-            <span style="color: var(--muted); font-size: 13px; margin-left: 8px;">Quantitative Curve & CBR Rhetoric</span>
+            <span style="color: var(--muted); font-size: 13px; margin-left: 8px;">Phase Portrait &amp; ZCYC</span>
         </div>
-        <div>
-            <a href="{% url 'ofz_dashboard' %}">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
-                Терминал бота
-            </a>
-            <a href="{% url 'ofz_analytics' %}" class="active">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-                Аналитика КБД и ЦБ
-            </a>
+        <div class="row">
+            <button type="button" class="btn" :disabled="syncState.running" @click="startSync(3)" style="color: #60a5fa; border-color: rgba(59, 130, 246, 0.45);">
+                <span v-if="syncState.running">Синхронизация: [[ syncState.progress ]]/[[ syncState.total ]] ([[ syncState.current_date ]])...</span>
+                <span v-else>↻ Синхронизировать ЦБ и КБД (3 года)</span>
+            </button>
+            <button type="button" class="btn" @click="recalcRhetoric" style="color: #fbbf24; border-color: rgba(245, 158, 11, 0.45);">
+                ⚡ Пересчитать NLP-индекс
+            </button>
+            <a href="{% url 'ofz_dashboard' %}">Терминал бота</a>
+            <a href="{% url 'ofz_analytics' %}" class="active">Аналитика КБД и ЦБ</a>
         </div>
     </div>
 
@@ -209,7 +210,80 @@
     <div id="app" class="container">
 
         <!-- Основной векторный график -->
-        <div class="card" style="margin-bottom: 18px;">
+        <div style="display: grid; grid-template-columns: 1fr 1.35fr; gap: 18px; margin-bottom: 18px;">
+            <!-- ЛЕВОЕ ОКНО: ФАЗОВАЯ ПЛОСКОСТЬ ДКП (РИТОРИКА X vs СТАВКА Y) -->
+            <div class="card">
+                <div class="card-title">
+                    <span>Фазовый портрет ДКП (Риторика X · Ставка Y)</span>
+                    <span v-if="activeMeeting" class="badge" :class="activeMeeting.score > 0.4 ? 'badge-hawk' : (activeMeeting.score < -0.4 ? 'badge-dove' : 'badge-neut')">
+                        X=[[ activeMeeting.score > 0 ? '+' + activeMeeting.score : activeMeeting.score ]] | Y=[[ activeMeeting.key_rate ]]
+                    </span>
+                </div>
+
+                <svg class="curve-svg" :viewBox="`0 0 ${phaseW} ${phaseH}`" preserveAspectRatio="none">
+                    <defs>
+                        <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                            <path d="M 0 1 L 10 5 L 0 9 z" fill="rgba(148, 163, 184, 0.55)" />
+                        </marker>
+                        <marker id="arrow-active" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                            <path d="M 0 1 L 10 5 L 0 9 z" fill="#3b82f6" />
+                        </marker>
+                    </defs>
+
+                    <!-- Подсветка квадрантов (левый - голубиный, правый - ястребиный) -->
+                    <rect :x="pPadL" :y="pPadT" :width="(phaseW - pPadL - pPadR)/2" :height="phaseH - pPadT - pPadB" fill="rgba(16, 185, 129, 0.04)" />
+                    <rect :x="phaseX(0)" :y="pPadT" :width="(phaseW - pPadL - pPadR)/2" :height="phaseH - pPadT - pPadB" fill="rgba(239, 68, 68, 0.04)" />
+
+                    <!-- Вертикальная ось X = 0 (нейтральная риторика) -->
+                    <line :x1="phaseX(0)" :x2="phaseX(0)" :y1="pPadT" :y2="phaseH - pPadB" stroke="rgba(148, 163, 184, 0.35)" stroke-dasharray="4,4" />
+                    <text :x="phaseX(-2.2)" :y="pPadT + 14" fill="#6ee7b7" font-size="11">← Голубиный прогноз</text>
+                    <text :x="phaseX(0.4)" :y="pPadT + 14" fill="#fca5a5" font-size="11">Ястребиный прогноз →</text>
+
+                    <!-- Горизонтальная сетка ключевой ставки Y -->
+                    <g v-for="ry in phaseYTicks" :key="'py-' + ry">
+                        <line :x1="pPadL" :x2="phaseW - pPadR" :y1="phaseY(ry)" :y2="phaseY(ry)" stroke="rgba(132, 146, 166, 0.14)" />
+                        <text :x="pPadL - 6" :y="phaseY(ry) + 4" fill="#8492a6" font-size="11" text-anchor="end">[[ ry ]]%</text>
+                    </g>
+
+                    <!-- Траектория переходов со стрелками -->
+                    <line
+                        v-for="seg in phaseSegments"
+                        :key="seg.key"
+                        :x1="seg.x1" :y1="seg.y1" :x2="seg.x2" :y2="seg.y2"
+                        :stroke="seg.isRecent ? '#3b82f6' : 'rgba(148, 163, 184, 0.38)'"
+                        :stroke-width="seg.isRecent ? 2.4 : 1.4"
+                        :marker-end="seg.isRecent ? 'url(#arrow-active)' : 'url(#arrow-muted)'"
+                    />
+
+                    <!-- Точки всех заседаний (кликабельны!) -->
+                    <g v-for="(m, idx) in meetings" :key="'pt-' + m.date">
+                        <circle
+                            :cx="phaseX(m.score)"
+                            :cy="phaseY(m.key_rate_num)"
+                            :r="m.date === selectedDate ? 8 : 4.5"
+                            :fill="m.date === selectedDate ? '#3b82f6' : (m.score > 0.4 ? '#ef4444' : (m.score < -0.4 ? '#10b981' : '#f59e0b'))"
+                            stroke="#0b0e14"
+                            stroke-width="1.5"
+                            style="cursor: pointer;"
+                            @click="selectMeeting(idx)"
+                        />
+                        <text
+                            v-if="m.date === selectedDate"
+                            :x="phaseX(m.score)"
+                            :y="phaseY(m.key_rate_num) - 12"
+                            fill="#e6ebf5"
+                            font-size="11"
+                            font-weight="bold"
+                            text-anchor="middle"
+                        >[[ m.date ]]</text>
+                    </g>
+                </svg>
+
+                <div style="font-size: 12px; color: var(--muted); margin-top: 8px;">
+                    Кликните по любой точке фазовой петли, чтобы увидеть соответствующую форму кривой ОФЗ.
+                </div>
+            </div>
+            <!-- ПРАВОЕ ОКНО: ВАША ТЕКУЩАЯ КАРТОЧКА С КРИВОЙ S(t) И f(t) -->
             <div class="card-title">
                 <span>Бескупонная кривая S(t), мгновенные форварды f(t) и выпуски ОФЗ-ПД</span>
                 <div class="row" style="font-size: 12px; text-transform: none;">
@@ -370,9 +444,26 @@
                 </div>
 
                 <div v-if="activeMeeting" class="quote-box">
-                    <div><strong>Сигнал ЦБ ([[ activeMeeting.date ]]):</strong> «[[ activeMeeting.quote ]]»</div>
-                    <div v-if="activeMeeting.factors" style="margin-top: 6px; font-size: 12px; color: var(--amber);">
-                        Расчет индекса ([[ activeMeeting.score > 0 ? '+' + activeMeeting.score : activeMeeting.score ]]): [[ activeMeeting.factors.join(' | ') ]]
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                        <strong>
+                            NLP-разбор релиза ([[ activeMeeting.date ]] · [[ activeMeeting.tag ]]):
+                            <span style="color: var(--amber);">[[ activeMeeting.score > 0 ? '+' + activeMeeting.score : activeMeeting.score ]]</span>
+                        </strong>
+                        <a v-if="activeMeeting.source_url" :href="activeMeeting.source_url" target="_blank" style="color: var(--accent); font-size: 12px; text-decoration: none;">
+                            Оригинал на cbr.ru ↗
+                        </a>
+                    </div>
+
+                    <div v-if="activeMeeting.signals && activeMeeting.signals.length > 0">
+                        <div v-for="(sig, sIdx) in activeMeeting.signals" :key="sIdx" style="margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(148, 163, 184, 0.12);">
+                            <span class="badge" :class="sig.weight > 0 ? 'badge-hawk' : (sig.weight < 0 ? 'badge-dove' : 'badge-neut')" style="margin-right: 6px;">
+                                [[ sig.weight > 0 ? '+' + sig.weight : sig.weight ]] · [[ sig.section ]]
+                            </span>
+                            <span>«[[ sig.sentence ]]»</span>
+                        </div>
+                    </div>
+                    <div v-else style="color: var(--muted); font-size: 12px;">
+                        В тексте релиза не найдено выраженных триггеров из словаря (оценка сформирована только по шагу ключевой ставки: [[ activeMeeting.decision ]]).
                     </div>
                 </div>
 
@@ -478,6 +569,15 @@
                     padB: 32,
                     xTicks: new Array(1, 2, 3, 5, 7, 10, 12, 15),
                     lockYAxis: true,
+                    phaseW: 560,
+                    phaseH: 440,
+                    pPadL: 44,
+                    pPadR: 20,
+                    pPadT: 24,
+                    pPadB: 28,
+                    phaseYTicks: new Array(8, 10, 12, 14, 16, 18, 20, 22),
+                    syncState: { running: false, progress: 0, total: 0, current_date: "" },
+                    syncPollId: null,
                 };
             },
             computed: {
@@ -519,6 +619,25 @@
                         ticks.push(v);
                     }
                     return ticks;
+                },
+                phaseSegments() {
+                    if (!this.meetings || this.meetings.length < 2) return new Array();
+                    const selIdx = this.meetings.findIndex((m) => m.date === this.selectedDate);
+                    const segs = new Array();
+                    for (let i = 1; i < this.meetings.length; i++) {
+                        const prev = this.meetings.at(i - 1);
+                        const cur = this.meetings.at(i);
+                        const isRecent = selIdx >= 0 && i <= selIdx && i >= selIdx - 3;
+                        segs.push({
+                            key: prev.date + "_" + cur.date,
+                            x1: this.phaseX(prev.score),
+                            y1: this.phaseY(prev.key_rate_num),
+                            x2: this.phaseX(cur.score),
+                            y2: this.phaseY(cur.key_rate_num),
+                            isRecent,
+                        });
+                    }
+                    return segs;
                 },
             },
             mounted() {
@@ -714,6 +833,50 @@
                     };
 
                     img.src = svgBase64;
+                },
+                phaseX(score) {
+                    const w = this.phaseW - this.pPadL - this.pPadR;
+                    const clamped = Math.max(-3.5, Math.min(3.5, score));
+                    return this.pPadL + ((clamped + 3.5) / 7.0) * w;
+                },
+                phaseY(rate) {
+                    const h = this.phaseH - this.pPadT - this.pPadB;
+                    const clamped = Math.max(7.0, Math.min(22.0, rate));
+                    return this.phaseH - this.pPadB - ((clamped - 7.0) / 15.0) * h;
+                },
+                getCsrfToken() {
+                    const match = document.cookie.match(/csrftoken=([^;]+)/);
+                    return match ? match.at(1) : "";
+                },
+                async startSync(yearsBack) {
+                    const form = new URLSearchParams();
+                    form.append("years_back", String(yearsBack));
+                    const resp = await axios.post("{% url 'ofz_sync_releases_api' %}", form, {
+                        headers: { "X-CSRFToken": this.getCsrfToken() },
+                    });
+                    this.syncState = resp.data;
+                    if (this.syncPollId) clearInterval(this.syncPollId);
+                    this.syncPollId = setInterval(async () => {
+                        const stResp = await axios.get("{% url 'ofz_sync_releases_api' %}");
+                        this.syncState = stResp.data;
+                        if (!stResp.data.running) {
+                            clearInterval(this.syncPollId);
+                            this.syncPollId = null;
+                            if (stResp.data.meetings && stResp.data.meetings.length) {
+                                this.meetings = stResp.data.meetings;
+                                this.selectedDate = this.meetings.at(-1).date;
+                                this.fetchCurveData();
+                            }
+                        }
+                    }, 1500);
+                },
+                async recalcRhetoric() {
+                    const resp = await axios.post("{% url 'ofz_recalc_rhetoric_api' %}", null, {
+                        headers: { "X-CSRFToken": this.getCsrfToken() },
+                    });
+                    if (resp.data.meetings) {
+                        this.meetings = resp.data.meetings;
+                    }
                 },
             },
         }).mount("#app");

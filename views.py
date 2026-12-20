@@ -12,7 +12,17 @@ from django.views import View
 from django.views.generic import TemplateView
 
 from ofz_desk.curve_math import fetch_moex_zcyc_on_date, ns_forward_rate, ns_zero_rate
-from ofz_desk.models import BotConfig, CurveSnapshot, TradeTransaction
+from ofz_desk.models import (
+    BotConfig,
+    CbrMeetingRelease,
+    CurveSnapshot,
+    TradeTransaction,
+)
+from ofz_desk.rhetoric_nlp import (
+    get_sync_status,
+    recalculate_all_rhetoric,
+    start_cbr_sync_thread,
+)
 from ofz_desk.services import run_ofz_step
 
 # Опорные заседания СД ЦБ для таймлапса и быстрого перехода
@@ -74,6 +84,28 @@ CBR_MEETINGS_PRESETS = [
         "quote": "Устойчивая инфляция возросла до 5–7%. Банк России будет оценивать целесообразность повышения ключевой ставки на ближайших заседаниях.",
     },
 ]
+
+
+
+def _serialize_db_releases() -> list[dict]:
+    """Возвращает все заседания из БД в формате для фазовой плоскости и таймлайна."""
+    releases = CbrMeetingRelease.objects.all().order_by("meeting_date")
+    result = []
+    for r in releases:
+        delta_str = "Пауза" if r.rate_delta_bps == 0 else f"{r.rate_delta_bps:+d} б.п."
+        result.append({
+            "date": r.meeting_date.isoformat(),
+            "key_rate": f"{r.key_rate:.2f}%",
+            "key_rate_num": r.key_rate,
+            "rate_delta_bps": r.rate_delta_bps,
+            "decision": delta_str,
+            "score": r.rhetoric_score,
+            "tag": r.regime_tag or "Нейтральный сигнал",
+            "signals": r.matched_signals or list(),
+            "has_text": bool(r.raw_text),
+            "source_url": r.source_url,
+        })
+    return result
 
 
 class OfzLoginView(LoginView):
@@ -180,8 +212,10 @@ class CurveAnalyticsView(LoginRequiredMixin, TemplateView):
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
-        ctx["meetings_json"] = CBR_MEETINGS_PRESETS
-        ctx["default_date"] = "2026-12-18"
+        db_meetings = _serialize_db_releases()
+        default_dt = db_meetings[-1]["date"] if db_meetings else date.today().isoformat()
+        ctx["meetings_json"] = db_meetings
+        ctx["default_date"] = default_dt
         ctx["today_str"] = date.today().isoformat()
         return ctx
 
@@ -190,10 +224,20 @@ class CurveHistoryApiView(LoginRequiredMixin, View):
     login_url = reverse_lazy("ofz_login")
 
     def _get_cached_curve(self, d: date | None) -> dict:
+        if d is not None:
+            # 1. Сначала ищем предвычисленную кривую в таблице CbrMeetingRelease (0 мс)
+            rel_t0 = CbrMeetingRelease.objects.filter(meeting_date=d).first()
+            if rel_t0 and rel_t0.curve_t0_json:
+                return rel_t0.curve_t0_json
+
+            rel_t30 = CbrMeetingRelease.objects.filter(meeting_date=d - timedelta(days=30)).first()
+            if rel_t30 and rel_t30.curve_t30_json:
+                return rel_t30.curve_t30_json
+
         if d is None or d >= date.today():
             return fetch_moex_zcyc_on_date(None)
 
-        cache_key = f"moex_zcyc_v1_{d.isoformat()}"
+        cache_key = f"moex_zcyc_v2_{d.isoformat()}"
         cached = cache.get(cache_key)
         if cached is not None:
             return cached
@@ -204,7 +248,7 @@ class CurveHistoryApiView(LoginRequiredMixin, View):
 
     def get(self, request):
         date_str = request.GET.get("date", "").strip()
-        compare_mode = request.GET.get("compare", "prev_day")  # prev_day | plus_30d | none
+        compare_mode = request.GET.get("compare", "plus_30d")
         snapshot_id = request.GET.get("snapshot_id", "").strip()
 
         try:
@@ -217,7 +261,6 @@ class CurveHistoryApiView(LoginRequiredMixin, View):
         except Exception as exc:
             return JsonResponse({"error": str(exc)}, status=404)
 
-        # Загружаем кривую сравнения («призрак» для визуализации разворота)
         compare_curve = None
         if compare_mode == "prev_day":
             try:
@@ -232,7 +275,6 @@ class CurveHistoryApiView(LoginRequiredMixin, View):
             except Exception:
                 compare_curve = None
 
-        # Внутридневные снимки нашего собственного бота за выбранную дату (если есть в БД)
         actual_dt = date.fromisoformat(main_curve["actual_date"])
         bot_snaps_qs = CurveSnapshot.objects.filter(created_at__date=actual_dt).order_by("created_at")
         intraday_snapshots = [
@@ -244,7 +286,6 @@ class CurveHistoryApiView(LoginRequiredMixin, View):
             for s in bot_snaps_qs
         ]
 
-        # Если пользователь выбрал конкретный внутридневной срез нашего бота
         bot_custom_curve = None
         if snapshot_id.isdigit():
             snap = CurveSnapshot.objects.filter(id=int(snapshot_id)).first()
@@ -260,8 +301,7 @@ class CurveHistoryApiView(LoginRequiredMixin, View):
                     "forward": [round(float(v), 2) for v in fwd_vals],
                 }
 
-        # Считаем спред наклона 10Y - 0.25Y для сводной плашки
-        spot_arr = main_curve["spot"]
+        spot_arr = main_curve.get("spot", list())
         slope_bp = round((spot_arr[-1] - spot_arr[0]) * 100.0, 0) if len(spot_arr) >= 2 else 0
 
         return JsonResponse({
@@ -270,4 +310,30 @@ class CurveHistoryApiView(LoginRequiredMixin, View):
             "slope_10y_3m_bp": slope_bp,
             "intraday_snapshots": intraday_snapshots,
             "bot_custom_curve": bot_custom_curve,
+        })
+
+class SyncCbrReleasesApiView(LoginRequiredMixin, View):
+    login_url = reverse_lazy("ofz_login")
+
+    def get(self, request):
+        status = get_sync_status()
+        if not status.get("running"):
+            status["meetings"] = _serialize_db_releases()
+        return JsonResponse(status)
+
+    def post(self, request):
+        years_back = int(request.POST.get("years_back") or 3)
+        started = start_cbr_sync_thread(years_back=years_back)
+        status = get_sync_status()
+        status["started"] = started
+        return JsonResponse(status)
+
+class RecalculateRhetoricApiView(LoginRequiredMixin, View):
+    login_url = reverse_lazy("ofz_login")
+
+    def post(self, request):
+        updated = recalculate_all_rhetoric()
+        return JsonResponse({
+            "updated": updated,
+            "meetings": _serialize_db_releases(),
         })

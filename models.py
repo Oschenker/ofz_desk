@@ -94,3 +94,24 @@ class TradeTransaction(models.Model):
     def get_cash_balance(cls) -> float:
         agg = cls.objects.aggregate(total=Sum("cash_delta_rub"))
         return round(float(agg["total"] or 0.0), 2)
+
+class CbrMeetingRelease(models.Model):
+
+    meeting_date = models.DateField(unique=True, db_index=True)
+    key_rate = models.FloatField(help_text="Ключевая ставка после заседания, %")
+    rate_delta_bps = models.IntegerField(default=0, help_text="Изменение ставки на заседании, б.п.")
+    rhetoric_score = models.FloatField(default=0.0, db_index=True, help_text="Координата X фазовой плоскости")
+    regime_tag = models.CharField(max_length=64, blank=True, default="")
+    source_url = models.URLField(blank=True, default="")
+    raw_text = models.TextField(blank=True, default="")
+    matched_signals = models.JSONField(default=list, help_text="Сработавшие фразы с весами")
+    # Предвычисленные кривые MOEX (на день заседания и +30 дней) — избавляют от тормозов ISS API
+    curve_t0_json = models.JSONField(default=dict)
+    curve_t30_json = models.JSONField(default=dict)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering:typing.ClassVar = ["meeting_date"]
+
+    def __str__(self):
+        return f"{self.meeting_date} | КС={self.key_rate}% | Score={self.rhetoric_score:+.2f}"
