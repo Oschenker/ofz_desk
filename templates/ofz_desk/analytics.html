@@ -262,14 +262,29 @@
         <div style="display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); gap: 18px; margin-bottom: 18px;">
             <!-- ЛЕВОЕ ОКНО: ФАЗОВАЯ ПЛОСКОСТЬ ДКП (РИТОРИКА X vs СТАВКА Y) -->
             <div class="card">
-                <div class="card-title">
-                <span>Фазовый портрет ДКП (Outlook X · Current Stance Y)</span> <br>
-                <span v-if="activeMeeting" class="badge" :class="activeMeeting.future_score > 0.1 ? 'badge-hawk' : (activeMeeting.future_score < -0.1 ? 'badge-dove' : 'badge-neut')">
-                    X=[[ activeMeeting.future_score > 0 ? '+' + activeMeeting.future_score : activeMeeting.future_score ]] | Y=[[ activeMeeting.current_score > 0 ? '+' + activeMeeting.current_score : activeMeeting.current_score ]]
-                </span>
+                <div class="card-title" style="margin-bottom: 6px; white-space: nowrap;">
+                    <span>Фазовый портрет ДКП (Outlook X · Current Stance Y)</span>
+                    <button type="button" class="btn" @click="downloadPhasePng" style="color: #60a5fa; border-color: rgba(59, 130, 246, 0.45); padding: 4px 10px; font-size: 12px;">
+                        ↓ Скачать фазу PNG
+                    </button>
                 </div>
 
-                <svg class="curve-svg" :viewBox="`0 0 ${phaseW} ${phaseH}`" preserveAspectRatio="none">
+                <div style="height: 26px; margin-bottom: 8px; display: flex; align-items: center; gap: 12px; font-variant-numeric: tabular-nums;">
+                    <span
+                        v-if="activeMeeting"
+                        class="badge"
+                        style="display: inline-block; min-width: 175px; text-align: center; white-space: nowrap;"
+                        :class="activeMeeting.future_score > 0.1 ? 'badge-hawk' : (activeMeeting.future_score < -0.1 ? 'badge-dove' : 'badge-neut')"
+                    >
+                        X=[[ formatCoord(activeMeeting.future_score) ]] | Y=[[ formatCoord(activeMeeting.current_score) ]]
+                    </span>
+                    <span v-if="activeMeeting" style="font-size: 12px; color: var(--muted); white-space: nowrap;">
+                        КС: <strong style="color: var(--text);">[[ activeMeeting.key_rate ]]</strong> ([[ activeMeeting.decision ]])
+                    </span>
+                </div>
+
+
+                <svg ref="phaseSvg" class="curve-svg" :viewBox="`0 0 ${phaseW} ${phaseH}`" preserveAspectRatio="none">
                     <defs>
                         <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                             <path d="M 0 1 L 10 5 L 0 9 z" fill="rgba(148, 163, 184, 0.55)" />
@@ -893,6 +908,11 @@
                 this.fetchCurveData();
             },
             methods: {
+                formatCoord(val) {
+                    const num = Number(val) || 0;
+                    const fixed = num.toFixed(2);
+                    return num >= 0 ? `+${fixed}` : fixed;
+                },
                 xScale(tenor) {
                     const plotW = this.svgW - this.padL - this.padR;
                     return this.padL + (Math.min(Math.max(tenor, 0), 15) / 15.0) * plotW;
@@ -977,6 +997,65 @@
                     } finally {
                         this.loading = false;
                     }
+                },
+                downloadPhasePng() {
+                    const svgEl = this.$refs.phaseSvg;
+                    if (!svgEl) return;
+
+                    const clone = svgEl.cloneNode(true);
+                    clone.setAttribute("xmlns", "http://" + "www.w3.org/2000/svg");
+                    clone.setAttribute("width", String(this.phaseW));
+                    clone.setAttribute("height", String(this.phaseH));
+
+                    const svgStr = new XMLSerializer().serializeToString(clone);
+                    const svgBase64 = "data:image/svg+xml;base64," + btoa(unescape(encodeURIComponent(svgStr)));
+                    const img = new Image();
+
+                    img.onload = () => {
+                        const W = 1400;
+                        const H = 1120;
+                        const canvas = document.createElement("canvas");
+                        canvas.width = W;
+                        canvas.height = H;
+                        const ctx = canvas.getContext("2d");
+
+                        ctx.fillStyle = "#0b0e14";
+                        ctx.fillRect(0, 0, W, H);
+
+                        const m = this.activeMeeting;
+                        const titleDate = m ? m.date : this.selectedDate;
+                        ctx.fillStyle = "#e6ebf5";
+                        ctx.font = "bold 34px sans-serif";
+                        ctx.fillText(`Фазовый портрет ДКП Банка России — ${titleDate}`, 60, 65);
+
+                        if (m) {
+                            const xStr = this.formatCoord(m.future_score);
+                            const yStr = this.formatCoord(m.current_score);
+                            ctx.fillStyle = "#8492a6";
+                            ctx.font = "24px sans-serif";
+                            ctx.fillText(
+                                `Future Outlook (X): ${xStr}   |   Current Stance (Y): ${yStr}   |   КС ЦБ: ${m.key_rate} (${m.decision})`,
+                                60,
+                                108
+                            );
+                        }
+
+                        ctx.drawImage(img, 40, 135, W - 80, H - 175);
+
+                        canvas.toBlob((blob) => {
+                            if (!blob) return;
+                            const dlUrl = URL.createObjectURL(blob);
+                            const link = document.createElement("a");
+                            link.href = dlUrl;
+                            link.download = `ofz_phase_${titleDate}.png`;
+                            document.body.appendChild(link);
+                            link.click();
+                            document.body.removeChild(link);
+                            setTimeout(() => URL.revokeObjectURL(dlUrl), 1000);
+                        }, "image/png");
+                    };
+
+                    img.src = svgBase64;
                 },
                 downloadSlidePng() {
                     const svgEl = this.$refs.curveSvg;
