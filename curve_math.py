@@ -268,11 +268,11 @@ async def build_market_snapshot(horizon_days: int = 90) -> dict:
 def moex_zcyc_spot_and_forward(t: np.ndarray, params_dict: dict) -> tuple[np.ndarray, np.ndarray]:
     """
     Вычисляет официальную спотовую S(t) и мгновенную форвардную f(t) кривые Мосбиржи
-    (в % годовых, эффективная доходность) по 13 параметрам (B0, B1, B2, T1, G1..G9).
+    (в % годовых, эффективная доходность) по 13 параметрам (B1, B2, B3, T1, G1..G9).
     """
-    b0 = float(params_dict["b0"])
-    b1 = float(params_dict["b1"])
-    b2 = float(params_dict["b2"])
+    b0 = float(params_dict["b1"])
+    b1 = float(params_dict["b2"])
+    b2 = float(params_dict["b3"])
     tau = float(params_dict["t1"])
     g = np.array([float(params_dict.get(f"g{i}") or 0.0) for i in range(1, 10)], dtype=np.float64)
 
@@ -302,7 +302,7 @@ def moex_zcyc_spot_and_forward(t: np.ndarray, params_dict: dict) -> tuple[np.nda
 
 def fetch_moex_zcyc_on_date(target_date: date | None = None, max_lookback_days: int = 7) -> dict:
     """
-    Загружает из ISS MOEX параметры официальной КБД и точки реальных выпусков ОФЗ ('yeilds')
+    Загружает из ISS MOEX параметры официальной КБД и точки реальных выпусков ОФЗ ('securities')
     на указанную дату (или текущую внутридневную кривую, если target_date=None).
     """
     url = f"{MOEX_BASE}/engines/stock/zcyc.json"
@@ -317,7 +317,13 @@ def fetch_moex_zcyc_on_date(target_date: date | None = None, max_lookback_days: 
         if d is not None:
             req_params["date"] = d.isoformat()
 
-        resp = requests.get(url, params=req_params, timeout=15, verify=getattr(settings, "CA_PATH", True),)
+        resp = requests.get(
+            url,
+            params=req_params,
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=15,
+            verify=getattr(settings, "CA_PATH", True),
+        )
         resp.raise_for_status()
         payload = resp.json()
 
@@ -328,29 +334,33 @@ def fetch_moex_zcyc_on_date(target_date: date | None = None, max_lookback_days: 
 
         p_cols = [c.lower() for c in p_block["columns"]]
         raw_params = dict(zip(p_cols, p_rows[0]))
-
         actual_date = str(raw_params.get("tradedate") or (d.isoformat() if d else date.today().isoformat()))
         actual_time = str(raw_params.get("tradetime") or "18:50:00")
 
         tenors = np.linspace(0.25, 15.0, 60)
         spot_vals, fwd_vals = moex_zcyc_spot_and_forward(tenors, raw_params)
 
-        # Извлекаем реальные выпуски ОФЗ-ПД (у Мосбиржи в API блок называется 'yeilds')
-        y_block = payload.get("yeilds", {})
-        y_cols = y_block.get("columns", [])
+        # Извлекаем реальные выпуски ОФЗ-ПД из блока 'securities'
+        s_block = payload.get("securities", {})
+        s_cols = [c.lower() for c in s_block.get("columns", [])]
         bonds = []
-        for row in y_block.get("data", []):
-            b = dict(zip(y_cols, row))
-            dur_days = b.get("duration")
-            ytm_val = b.get("yield")
-            if dur_days and ytm_val and float(dur_days) > 0:
-                bonds.append({
-                    "secid": b.get("secid"),
-                    "shortname": b.get("shortname") or b.get("secid"),
-                    "x": round(float(dur_days) / 365.0, 2),
-                    "y": round(float(ytm_val), 2),
-                    "spread_bp": round(float(b.get("spread") or 0.0), 1),
-                })
+        for row in s_block.get("data", []):
+            b = dict(zip(s_cols, row))
+            dur_days = b.get("crtduration") or b.get("bidduration") or b.get("askduration")
+            ytm_val = b.get("crtyield") or b.get("trdyield") or b.get("clcyield")
+            if dur_days and ytm_val and float(dur_days) > 0 and float(ytm_val) > 0:
+                dur_years = float(dur_days) / 365.0
+                if dur_years <= 15.0:
+                    # Считаем G-spread выпуска к теоретической спотовой кривой в б.п.
+                    spot_at_dur, _ = moex_zcyc_spot_and_forward(np.array([dur_years]), raw_params)
+                    g_spread_bp = (float(ytm_val) - float(spot_at_dur[0])) * 100.0
+                    bonds.append({
+                        "secid": b.get("secid"),
+                        "shortname": b.get("shortname") or b.get("secid"),
+                        "x": round(dur_years, 2),
+                        "y": round(float(ytm_val), 2),
+                        "spread_bp": round(g_spread_bp, 1),
+                    })
 
         return {
             "actual_date": actual_date,
