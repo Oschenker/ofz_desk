@@ -551,12 +551,14 @@ def render_cinema_video(output_path: Path | None = None) -> Path:
     if not act_indices:
         act_indices = [len(releases) - 1]
 
-    tmp_dir = Path(tempfile.mkdtemp(prefix="ofz_cinema_"))
+    tmp_base = Path(settings.BASE_DIR) / "media" / "tmp_render"
+    tmp_base.mkdir(parents=True, exist_ok=True)
+    tmp_dir = Path(tempfile.mkdtemp(prefix="ofz_cinema_", dir=tmp_base))
     frame_counter = 0
 
     def save_frame(im: Image.Image):
         nonlocal frame_counter
-        im.convert("RGB").save(tmp_dir / f"frame_{frame_counter:05d}.png", optimize=False)
+        im.convert("RGB").save(tmp_dir / f"frame_{frame_counter:05d}.jpg", quality=92)
         frame_counter += 1
 
     try:
@@ -625,7 +627,7 @@ def render_cinema_video(output_path: Path | None = None) -> Path:
         cmd = (
             "ffmpeg", "-y",
             "-framerate", str(FPS),
-            "-i", str(tmp_dir / "frame_%05d.png"),
+            "-i", str(tmp_dir / "frame_%05d.jpg"),
             "-c:v", "libx264",
             "-pix_fmt", "yuv420p",
             "-crf", "18",
@@ -636,5 +638,5 @@ def render_cinema_video(output_path: Path | None = None) -> Path:
         return output_path
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
-    
+
 
