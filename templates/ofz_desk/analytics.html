@@ -264,8 +264,8 @@
             <div class="card">
                 <div class="card-title">
                 <span>Фазовый портрет ДКП (Outlook X · Current Stance Y)</span>
-                <span v-if="activeMeeting" class="badge" :class="activeMeeting.future_outlook_score > 0.1 ? 'badge-hawk' : (activeMeeting.future_outlook_score < -0.1 ? 'badge-dove' : 'badge-neut')">
-                    X=[[ activeMeeting.future_outlook_score > 0 ? '+' + activeMeeting.future_outlook_score : activeMeeting.future_outlook_score ]] | Y=[[ activeMeeting.current_score > 0 ? '+' + activeMeeting.current_score : activeMeeting.current_score ]]
+                <span v-if="activeMeeting" class="badge" :class="activeMeeting.future_score > 0.1 ? 'badge-hawk' : (activeMeeting.future_score < -0.1 ? 'badge-dove' : 'badge-neut')">
+                    X=[[ activeMeeting.future_score > 0 ? '+' + activeMeeting.future_score : activeMeeting.future_score ]] | Y=[[ activeMeeting.current_score > 0 ? '+' + activeMeeting.current_score : activeMeeting.current_score ]]
                 </span>
                 </div>
 
@@ -341,10 +341,10 @@
                     <!-- Точки всех заседаний (кликабельны!) -->
                     <g v-for="(m, idx) in meetings" :key="'pt-' + m.date">
                         <circle
-                            :cx="phaseX(m.future_outlook_score)"
+                            :cx="phaseX(m.future_score)"
                             :cy="phaseY(m.current_score || 0)"
                             :r="m.date === selectedDate ? 8 : 4.5"
-                            :fill="m.date === selectedDate ? '#3b82f6' : (m.future_outlook_score > 0.1 ? '#ef4444' : (m.future_outlook_score < -0.1 ? '#10b981' : '#f59e0b'))"
+                            :fill="m.date === selectedDate ? '#3b82f6' : (m.future_score > 0.1 ? '#ef4444' : (m.future_score < -0.1 ? '#10b981' : '#f59e0b'))"
                             stroke="#0b0e14"
                             stroke-width="1.5"
                             style="cursor: pointer;"
@@ -352,12 +352,12 @@
                         />
                         <text
                             v-if="m.date === selectedDate"
-                            :x="phaseX(m.future_outlook_score)"
+                            :x="phaseX(m.future_score)"
                             :y="phaseY(m.current_score || 0) - 12"
                             fill="#e6ebf5"
                             font-size="11"
                             font-weight="bold"
-                            :text-anchor="m.future_outlook_score > 0.25 ? 'end' : (m.future_outlook_score < -0.25 ? 'start' : 'middle')"
+                            :text-anchor="m.future_score > 0.25 ? 'end' : (m.future_score < -0.25 ? 'start' : 'middle')"
                         >[[ m.date ]]</text>
                     </g>
                 </svg>
