@@ -1,0 +1,594 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>OFZ Yield Curve Desk — Квантовый анализ КБД и риторики ЦБ</title>
+    <script src="{% static 'js/vue.global.js' %}"></script>
+    <script src="{% static 'js/axios.min.js' %}"></script>
+    <style>
+        :root {
+            --bg: #0b0e14;
+            --panel: #131823;
+            --text: #e6ebf5;
+            --muted: #8492a6;
+            --accent: #3b82f6;
+            --emerald: #10b981;
+            --amber: #f59e0b;
+            --rose: #ef4444;
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            background: var(--bg);
+            color: var(--text);
+            font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+        }
+        .topbar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 14px 28px;
+            background: var(--panel);
+        }
+        .topbar a {
+            color: var(--muted);
+            text-decoration: none;
+            margin-left: 22px;
+            font-size: 14px;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .topbar a.active, .topbar a:hover { color: var(--accent); }
+        .container {
+            max-width: 1380px;
+            margin: 22px auto;
+            padding: 0 24px;
+        }
+        .controls-grid {
+            display: grid;
+            grid-template-columns: 1.45fr 1fr;
+            gap: 18px;
+            margin-bottom: 18px;
+        }
+        .card {
+            background: var(--panel);
+            border-radius: 8px;
+            padding: 18px 20px;
+        }
+        .card-title {
+            font-size: 12px;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            color: var(--muted);
+            margin-bottom: 12px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .row {
+            display: flex;
+            gap: 14px;
+            align-items: center;
+            flex-wrap: wrap;
+        }
+        input[type="date"], select {
+            background: var(--bg);
+            border: 1px solid rgba(59, 130, 246, 0.35);
+            color: var(--text);
+            padding: 8px 12px;
+            border-radius: 6px;
+            font-size: 13px;
+        }
+        input[type="range"] {
+            width: 100%;
+            accent-color: var(--accent);
+            cursor: pointer;
+        }
+        .btn {
+            background: var(--bg);
+            border: 1px solid rgba(59, 130, 246, 0.35);
+            color: var(--text);
+            padding: 7px 14px;
+            border-radius: 6px;
+            font-size: 13px;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .btn.active {
+            background: var(--accent);
+            border-color: var(--accent);
+            color: #fff;
+        }
+        .meetings-strip {
+            display: flex;
+            gap: 8px;
+            overflow-x: auto;
+            padding-bottom: 4px;
+        }
+        .meeting-pill {
+            flex: 0 0 auto;
+            background: var(--bg);
+            border: 1px solid rgba(59, 130, 246, 0.25);
+            color: var(--text);
+            border-radius: 6px;
+            padding: 8px 12px;
+            cursor: pointer;
+            text-align: left;
+        }
+        .meeting-pill.active {
+            border-color: var(--accent);
+            background: rgba(59, 130, 246, 0.16);
+        }
+        .badge {
+            display: inline-block;
+            padding: 2px 7px;
+            border-radius: 4px;
+            font-size: 11px;
+            font-weight: 600;
+        }
+        .badge-hawk { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+        .badge-dove { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; }
+        .badge-neut { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+        .metrics-bar {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 14px;
+            margin-bottom: 18px;
+        }
+        .metric-val {
+            font-size: 22px;
+            font-weight: 700;
+            margin-top: 4px;
+            font-variant-numeric: tabular-nums;
+        }
+        .quote-box {
+            margin-top: 12px;
+            padding: 10px 14px;
+            border-left: 3px solid var(--accent);
+            background: rgba(59, 130, 246, 0.08);
+            font-size: 13px;
+            line-height: 1.5;
+            color: #cbd5e1;
+        }
+        .legend-bar {
+            display: flex;
+            gap: 18px;
+            font-size: 12px;
+            color: var(--muted);
+            margin-bottom: 8px;
+            flex-wrap: wrap;
+        }
+        .legend-item {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .dot-line {
+            width: 16px;
+            height: 3px;
+            display: inline-block;
+        }
+        svg.curve-svg {
+            width: 100%;
+            height: 440px;
+            display: block;
+            overflow: visible;
+        }
+        .tooltip-bar {
+            margin-top: 8px;
+            min-height: 22px;
+            font-size: 13px;
+            color: var(--emerald);
+        }
+    </style>
+</head>
+<body>
+    <div class="topbar">
+        <div>
+            <strong>OFZ YIELD CURVE DESK</strong>
+            <span style="color: var(--muted); font-size: 13px; margin-left: 8px;">Quantitative Curve & CBR Rhetoric</span>
+        </div>
+        <div>
+            <a href="{% url 'ofz_dashboard' %}">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+                Терминал бота
+            </a>
+            <a href="{% url 'ofz_analytics' %}" class="active">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                Аналитика КБД и ЦБ
+            </a>
+        </div>
+    </div>
+
+    {{ meetings_json|json_script:"meetings-data" }}
+
+    <div id="app" class="container">
+        <div class="controls-grid">
+            <!-- Блок таймлапса заседаний СД ЦБ -->
+            <div class="card">
+                <div class="card-title">
+                    <span>Таймлапс заседаний СД ЦБ (2025–2026)</span>
+                    <button class="btn" :class="{ active: isPlaying }" @click="toggleTimelapse">
+                        <svg v-if="!isPlaying" width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+                        <svg v-else width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+                        [[ isPlaying ? 'Пауза' : 'Запустить таймлапс' ]]
+                    </button>
+                </div>
+
+                <div class="meetings-strip">
+                    <button
+                        v-for="(m, idx) in meetings"
+                        :key="m.date"
+                        class="meeting-pill"
+                        :class="{ active: selectedDate === m.date }"
+                        @click="selectMeeting(idx)"
+                    >
+                        <div style="font-size: 12px; font-weight: 600;">[[ m.date ]]</div>
+                        <div style="font-size: 11px; color: var(--muted); margin: 2px 0;">КС [[ m.key_rate ]] ([[ m.decision ]])</div>
+                        <span class="badge" :class="m.score > 0.5 ? 'badge-hawk' : (m.score < 0 ? 'badge-dove' : 'badge-neut')">
+                            Score: [[ m.score > 0 ? '+' + m.score : m.score ]] · [[ m.tag ]]
+                        </span>
+                    </button>
+                </div>
+
+                <div v-if="activeMeeting" class="quote-box">
+                    <strong>Сигнал ЦБ ([[ activeMeeting.date ]]):</strong> «[[ activeMeeting.quote ]]»
+                </div>
+            </div>
+
+            <!-- Блок произвольной даты, внутридневного времени и сравнения -->
+            <div class="card">
+                <div class="card-title">
+                    <span>Параметры среза и сравнения</span>
+                    <span v-if="loading" style="color: var(--amber);">Загрузка ISS MOEX...</span>
+                </div>
+
+                <div class="row" style="margin-bottom: 12px;">
+                    <div>
+                        <div style="font-size: 11px; color: var(--muted); margin-bottom: 4px;">Дата торгов</div>
+                        <input type="date" v-model="selectedDate" :max="todayStr" @change="fetchCurveData()">
+                    </div>
+
+                    <div>
+                        <div style="font-size: 11px; color: var(--muted); margin-bottom: 4px;">Сравнение («призрак»)</div>
+                        <select v-model="compareMode" @change="fetchCurveData()">
+                            <option value="prev_day">День до (T - 1)</option>
+                            <option value="plus_30d">Через 30 дней (T + 30d)</option>
+                            <option value="none">Без сравнения</option>
+                        </select>
+                    </div>
+
+                    <div v-if="intradaySnapshots.length > 0">
+                        <div style="font-size: 11px; color: var(--emerald); margin-bottom: 4px;">Срез бота (время)</div>
+                        <select v-model="selectedSnapshotId" @change="fetchCurveData()">
+                            <option value="">Закрытие MOEX ([[ mainCurve?.actual_time ]])</option>
+                            <option v-for="s in intradaySnapshots" :key="s.id" :value="s.id">
+                                [[ s.time ]] (RMSE [[ s.rmse_bps ]] б.п.)
+                            </option>
+                        </select>
+                    </div>
+                </div>
+
+                <div style="margin-top: 10px;">
+                    <div style="display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-bottom: 4px;">
+                        <span>Слайдер сдвига даты (±365 дней от сегодня)</span>
+                        <span>Торговый день: <strong style="color: var(--text);">[[ mainCurve?.actual_date || '—' ]]</strong></span>
+                    </div>
+                    <input type="range" min="-365" max="0" v-model.number="dayOffset" @change="applyOffsetDate">
+                </div>
+            </div>
+        </div>
+
+        <!-- Сводные метрики кривой -->
+        <div class="metrics-bar" v-if="activeCurve">
+            <div class="card">
+                <div class="card-title">Спот 0.25Y (3 мес.)</div>
+                <div class="metric-val">[[ activeCurve.spot[0]?.toFixed(2) ]]%</div>
+            </div>
+            <div class="card">
+                <div class="card-title">Спот 10Y</div>
+                <div class="metric-val">[[ activeCurve.spot[activeCurve.spot.length - 1]?.toFixed(2) ]]%</div>
+            </div>
+            <div class="card">
+                <div class="card-title">Мгновенный форвард f(2Y)</div>
+                <div class="metric-val" style="color: var(--amber);">[[ getRateAtTenor(activeCurve.forward, 2.0) ]]%</div>
+            </div>
+            <div class="card">
+                <div class="card-title">Наклон (10Y − 3M)</div>
+                <div class="metric-val" :style="{ color: slopeBp >= 0 ? 'var(--emerald)' : 'var(--rose)' }">
+                    [[ slopeBp > 0 ? '+' + slopeBp : slopeBp ]] б.п.
+                </div>
+            </div>
+        </div>
+
+        <!-- Основной векторный график -->
+        <div class="card">
+            <div class="card-title">
+                <span>Бескупонная кривая S(t), мгновенные форварды f(t) и выпуски ОФЗ-ПД</span>
+                <div class="row" style="font-size: 12px; text-transform: none;">
+                    <label style="cursor: pointer; display: inline-flex; align-items: center; gap: 5px;">
+                        <input type="checkbox" v-model="showForward"> Форвард f(t)
+                    </label>
+                    <label style="cursor: pointer; display: inline-flex; align-items: center; gap: 5px;">
+                        <input type="checkbox" v-model="showBonds"> Выпуски ОФЗ
+                    </label>
+                </div>
+            </div>
+
+            <div class="legend-bar" v-if="activeCurve">
+                <span class="legend-item">
+                    <span class="dot-line" style="background: #3b82f6;"></span>
+                    Спот КБД S(t) ([[ mainCurve.actual_date ]] [[ activeCurve.time || mainCurve.actual_time ]])
+                </span>
+                <span class="legend-item" v-if="showForward">
+                    <span class="dot-line" style="border-top: 2px dashed #f59e0b; height: 0;"></span>
+                    Мгновенный форвард f(t)
+                </span>
+                <span class="legend-item" v-if="compareCurve">
+                    <span class="dot-line" style="border-top: 2px dashed #64748b; height: 0;"></span>
+                    Сравнение Спот ([[ compareCurve.actual_date ]])
+                </span>
+                <span class="legend-item" v-if="showBonds">
+                    <span style="width: 9px; height: 9px; border-radius: 50%; background: #10b981; display: inline-block;"></span>
+                    Выпуски ОФЗ-ПД (наведите на точку)
+                </span>
+            </div>
+
+            <svg v-if="activeCurve" class="curve-svg" :viewBox="`0 0 ${svgW} ${svgH}`" preserveAspectRatio="none">
+                <!-- Горизонтальная сетка доходностей -->
+                <g v-for="tick in yTicks" :key="'y-' + tick">
+                    <line
+                        :x1="padL"
+                        :x2="svgW - padR"
+                        :y1="yScale(tick)"
+                        :y2="yScale(tick)"
+                        stroke="rgba(132, 146, 166, 0.14)"
+                        stroke-width="1"
+                    />
+                    <text
+                        :x="padL - 8"
+                        :y="yScale(tick) + 4"
+                        fill="#8492a6"
+                        font-size="11"
+                        text-anchor="end"
+                    >[[ tick.toFixed(1) ]]%</text>
+                </g>
+
+                <!-- Вертикальная сетка сроков (лет) -->
+                <g v-for="tx in xTicks" :key="'x-' + tx">
+                    <line
+                        :x1="xScale(tx)"
+                        :x2="xScale(tx)"
+                        :y1="padT"
+                        :y2="svgH - padB"
+                        stroke="rgba(132, 146, 166, 0.14)"
+                        stroke-width="1"
+                    />
+                    <text
+                        :x="xScale(tx)"
+                        :y="svgH - 10"
+                        fill="#8492a6"
+                        font-size="11"
+                        text-anchor="middle"
+                    >[[ tx ]]Y</text>
+                </g>
+
+                <!-- Кривая сравнения (призрак) -->
+                <path
+                    v-if="compareCurve"
+                    :d="buildPath(compareCurve.tenors, compareCurve.spot)"
+                    fill="none"
+                    stroke="#64748b"
+                    stroke-width="2"
+                    stroke-dasharray="5,5"
+                />
+
+                <!-- Мгновенная форвардная кривая f(t) -->
+                <path
+                    v-if="showForward"
+                    :d="buildPath(activeCurve.tenors, activeCurve.forward)"
+                    fill="none"
+                    stroke="#f59e0b"
+                    stroke-width="2.2"
+                    stroke-dasharray="7,4"
+                />
+
+                <!-- Основная спотовая кривая S(t) -->
+                <path
+                    :d="buildPath(activeCurve.tenors, activeCurve.spot)"
+                    fill="none"
+                    stroke="#3b82f6"
+                    stroke-width="3"
+                />
+
+                <!-- Точки реальных выпусков ОФЗ-ПД -->
+                <g v-if="showBonds && mainCurve.bonds">
+                    <circle
+                        v-for="b in mainCurve.bonds"
+                        :key="b.secid"
+                        :cx="xScale(b.x)"
+                        :cy="yScale(b.y)"
+                        r="5"
+                        fill="#10b981"
+                        style="cursor: pointer;"
+                        @mouseenter="hoveredBond = b"
+                        @mouseleave="hoveredBond = null"
+                    />
+                </g>
+            </svg>
+
+            <div class="tooltip-bar">
+                <span v-if="hoveredBond">
+                    <strong>[[ hoveredBond.shortname ]] ([[ hoveredBond.secid ]])</strong> — YTM: [[ hoveredBond.y ]]% | Дюрация: [[ hoveredBond.x ]] лет | G-spread к кривой: [[ hoveredBond.spread_bp > 0 ? '+' + hoveredBond.spread_bp : hoveredBond.spread_bp ]] б.п.
+                </span>
+                <span v-else-if="errorMsg" style="color: var(--rose);">[[ errorMsg ]]</span>
+                <span v-else style="color: var(--muted);">Наведите курсор на зеленую точку выпуска ОФЗ, чтобы увидеть его доходность, дюрацию и спред к теоретической КБД.</span>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const { createApp } = Vue;
+        const meetingsData = JSON.parse(document.getElementById("meetings-data").textContent);
+
+        createApp({
+            delimiters: ["[[", "]]"],
+            data() {
+                return {
+                    meetings: meetingsData,
+                    selectedDate: "{{ default_date }}",
+                    todayStr: "{{ today_str }}",
+                    compareMode: "plus_30d",
+                    selectedSnapshotId: "",
+                    dayOffset: 0,
+                    mainCurve: null,
+                    compareCurve: null,
+                    intradaySnapshots: new Array(),
+                    botCustomCurve: null,
+                    slopeBp: 0,
+                    showForward: true,
+                    showBonds: true,
+                    hoveredBond: null,
+                    loading: false,
+                    errorMsg: "",
+                    isPlaying: false,
+                    timerId: null,
+                    svgW: 1200,
+                    svgH: 440,
+                    padL: 52,
+                    padR: 24,
+                    padT: 20,
+                    padB: 32,
+                    xTicks: new Array(1, 2, 3, 5, 7, 10, 12, 15),
+                };
+            },
+            computed: {
+                activeMeeting() {
+                    return this.meetings.find((m) => m.date === this.selectedDate) || null;
+                },
+                activeCurve() {
+                    return this.botCustomCurve || this.mainCurve;
+                },
+                yBounds() {
+                    if (!this.activeCurve) return { min: 10, max: 20 };
+                    const vals = this.activeCurve.spot.slice();
+                    if (this.showForward && this.activeCurve.forward) {
+                        vals.push(...this.activeCurve.forward);
+                    }
+                    if (this.compareCurve && this.compareCurve.spot) {
+                        vals.push(...this.compareCurve.spot);
+                    }
+                    if (this.showBonds && this.mainCurve && this.mainCurve.bonds) {
+                        for (const b of this.mainCurve.bonds) {
+                            vals.push(b.y);
+                        }
+                    }
+                    const rawMin = Math.min(...vals);
+                    const rawMax = Math.max(...vals);
+                    return {
+                        min: Math.floor((rawMin - 0.4) * 2) / 2,
+                        max: Math.ceil((rawMax + 0.4) * 2) / 2,
+                    };
+                },
+                yTicks() {
+                    const { min, max } = this.yBounds;
+                    const step = (max - min) > 5 ? 1.0 : 0.5;
+                    const ticks = new Array();
+                    for (let v = min; v <= max + 1e-6; v += step) {
+                        ticks.push(v);
+                    }
+                    return ticks;
+                },
+            },
+            mounted() {
+                this.fetchCurveData();
+            },
+            methods: {
+                xScale(tenor) {
+                    const plotW = this.svgW - this.padL - this.padR;
+                    return this.padL + (Math.min(Math.max(tenor, 0), 15) / 15.0) * plotW;
+                },
+                yScale(rate) {
+                    const { min, max } = this.yBounds;
+                    const plotH = this.svgH - this.padT - this.padB;
+                    const ratio = (rate - min) / Math.max(max - min, 0.5);
+                    return this.svgH - this.padB - ratio * plotH;
+                },
+                buildPath(tenors, rates) {
+                    if (!tenors || !rates || !tenors.length) return "";
+                    return tenors
+                        .map((t, i) => `${i === 0 ? "M" : "L"} ${this.xScale(t).toFixed(1)} ${this.yScale(rates.at(i)).toFixed(1)}`)
+                        .join(" ");
+                },
+                selectMeeting(idx) {
+                    this.selectedDate = this.meetings.at(idx).date;
+                    this.selectedSnapshotId = "";
+                    this.dayOffset = 0;
+                    this.fetchCurveData();
+                },
+                applyOffsetDate() {
+                    const base = new Date(this.todayStr);
+                    base.setDate(base.getDate() + this.dayOffset);
+                    this.selectedDate = base.toISOString().slice(0, 10);
+                    this.selectedSnapshotId = "";
+                    this.fetchCurveData();
+                },
+                toggleTimelapse() {
+                    if (this.isPlaying) {
+                        clearInterval(this.timerId);
+                        this.isPlaying = false;
+                        return;
+                    }
+                    this.isPlaying = true;
+                    let idx = this.meetings.findIndex((m) => m.date === this.selectedDate);
+                    this.timerId = setInterval(() => {
+                        idx = (idx + 1) % this.meetings.length;
+                        this.selectMeeting(idx);
+                    }, 2200);
+                },
+                getRateAtTenor(arr, targetTenor) {
+                    if (!this.activeCurve || !arr) return "—";
+                    let bestIdx = 0;
+                    let minDiff = 999;
+                    this.activeCurve.tenors.forEach((t, i) => {
+                        const d = Math.abs(t - targetTenor);
+                        if (d < minDiff) {
+                            minDiff = d;
+                            bestIdx = i;
+                        }
+                    });
+                    const val = arr.at(bestIdx);
+                    return val !== undefined ? val.toFixed(2) : "—";
+                },
+                async fetchCurveData() {
+                    this.loading = true;
+                    this.errorMsg = "";
+                    try {
+                        const resp = await axios.get("{% url 'ofz_curve_history_api' %}", {
+                            params: {
+                                date: this.selectedDate,
+                                compare: this.compareMode,
+                                snapshot_id: this.selectedSnapshotId,
+                            },
+                        });
+                        const data = resp.data;
+                        this.mainCurve = data.main;
+                        this.compareCurve = data.compare;
+                        this.slopeBp = data.slope_10y_3m_bp;
+                        this.intradaySnapshots = data.intraday_snapshots || new Array();
+                        this.botCustomCurve = data.bot_custom_curve;
+                    } catch (err) {
+                        this.errorMsg = err.response?.data?.error || "Ошибка загрузки данных с сервера";
+                    } finally {
+                        this.loading = false;
+                    }
+                },
+            },
+        }).mount("#app");
+    </script>
+</body>
+</html>

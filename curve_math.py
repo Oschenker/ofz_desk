@@ -3,7 +3,11 @@ from datetime import date, timedelta
 
 import aiohttp
 import numpy as np
+import requests
 from scipy.optimize import brentq, least_squares
+
+MOEX_ZCYC_A_NODES = np.array([0.0, 0.6, 1.5, 3.0, 5.2, 8.2, 12.1, 17.1, 23.6], dtype=np.float64)
+MOEX_ZCYC_B_NODES = np.array([0.6, 0.9, 1.5, 2.2, 3.0, 3.9, 5.0, 6.5, 8.4], dtype=np.float64)
 
 MOEX_BASE = "https://iss.moex.com/iss"
 VALID_OFZ_PREFIXES = ("SU262", "262")
@@ -258,3 +262,101 @@ async def build_market_snapshot(horizon_days: int = 90) -> dict:
         "rmse_bps": rmse_bps,
         "bonds": valid_bonds,
     }
+
+
+def moex_zcyc_spot_and_forward(t: np.ndarray, params_dict: dict) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Вычисляет официальную спотовую S(t) и мгновенную форвардную f(t) кривые Мосбиржи
+    (в % годовых, эффективная доходность) по 13 параметрам (B0, B1, B2, T1, G1..G9).
+    """
+    b0 = float(params_dict["B0"])
+    b1 = float(params_dict["B1"])
+    b2 = float(params_dict["B2"])
+    tau = float(params_dict["T1"])
+    g = np.array([float(params_dict.get(f"G{i}") or 0.0) for i in range(1, 10)], dtype=np.float64)
+
+    t_safe = np.maximum(np.asarray(t, dtype=np.float64), 1e-4)
+    x = t_safe / tau
+    exp_x = np.exp(-x)
+    factor1 = (1.0 - exp_x) / x
+
+    # Основная часть Нельсона-Сигеля (в базисных пунктах, непрерывное начисление)
+    g_ns = b0 + (b1 + b2) * factor1 - b2 * exp_x
+    dg_ns_dt = (b1 + b2) * (exp_x * (x + 1.0) - 1.0) / (t_safe * x) + (b2 / tau) * exp_x
+
+    # Матрица гауссовых поправок: shape (len(t_safe), 9)
+    diff = t_safe[:, None] - MOEX_ZCYC_A_NODES[None, :]
+    gauss = np.exp(-((diff / MOEX_ZCYC_B_NODES[None, :]) ** 2))
+
+    g_corr = gauss @ g
+    dg_corr_dt = (gauss * (-2.0 * diff / (MOEX_ZCYC_B_NODES[None, :] ** 2))) @ g
+
+    spot_bp = g_ns + g_corr
+    fwd_bp = spot_bp + t_safe * (dg_ns_dt + dg_corr_dt)
+
+    spot_eff_pct = (np.exp(spot_bp / 10000.0) - 1.0) * 100.0
+    fwd_eff_pct = (np.exp(fwd_bp / 10000.0) - 1.0) * 100.0
+    return spot_eff_pct, fwd_eff_pct
+
+
+def fetch_moex_zcyc_on_date(target_date: date | None = None, max_lookback_days: int = 7) -> dict:
+    """
+    Загружает из ISS MOEX параметры официальной КБД и точки реальных выпусков ОФЗ ('yeilds')
+    на указанную дату (или текущую внутридневную кривую, если target_date=None).
+    """
+    url = f"{MOEX_BASE}/engines/stock/zcyc.json"
+    search_dates: list[date | None] = (
+        [None]
+        if target_date is None
+        else [target_date - timedelta(days=i) for i in range(max_lookback_days + 1)]
+    )
+
+    for d in search_dates:
+        req_params = {"iss.meta": "off"}
+        if d is not None:
+            req_params["date"] = d.isoformat()
+
+        resp = requests.get(url, params=req_params, timeout=15)
+        resp.raise_for_status()
+        payload = resp.json()
+
+        p_block = payload.get("params", {})
+        p_rows = p_block.get("data", [])
+        if not p_rows:
+            continue
+
+        p_cols = p_block["columns"]
+        raw_params = dict(zip(p_cols, p_rows[0]))
+        actual_date = str(raw_params.get("tradedate") or (d.isoformat() if d else date.today().isoformat()))
+        actual_time = str(raw_params.get("tradetime") or "18:50:00")
+
+        tenors = np.linspace(0.25, 15.0, 60)
+        spot_vals, fwd_vals = moex_zcyc_spot_and_forward(tenors, raw_params)
+
+        # Извлекаем реальные выпуски ОФЗ-ПД (у Мосбиржи в API блок называется 'yeilds')
+        y_block = payload.get("yeilds", {})
+        y_cols = y_block.get("columns", [])
+        bonds = []
+        for row in y_block.get("data", []):
+            b = dict(zip(y_cols, row))
+            dur_days = b.get("duration")
+            ytm_val = b.get("yield")
+            if dur_days and ytm_val and float(dur_days) > 0:
+                bonds.append({
+                    "secid": b.get("secid"),
+                    "shortname": b.get("shortname") or b.get("secid"),
+                    "x": round(float(dur_days) / 365.0, 2),
+                    "y": round(float(ytm_val), 2),
+                    "spread_bp": round(float(b.get("spread") or 0.0), 1),
+                })
+
+        return {
+            "actual_date": actual_date,
+            "actual_time": actual_time,
+            "tenors": [round(float(x), 2) for x in tenors],
+            "spot": [round(float(x), 2) for x in spot_vals],
+            "forward": [round(float(x), 2) for x in fwd_vals],
+            "bonds": bonds,
+        }
+
+    raise ValueError(f"Нет данных КБД Мосбиржи в окне {max_lookback_days} дн. до {target_date}")

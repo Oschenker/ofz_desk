@@ -1,18 +1,71 @@
 # Create your views here.
-import json
+from datetime import date, timedelta
 
 import numpy as np
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib.auth.views import LoginView
-from django.core.management import call_command
+from django.core.cache import cache
+from django.http import JsonResponse
 from django.shortcuts import redirect
 from django.urls import reverse_lazy
 from django.views import View
 from django.views.generic import TemplateView
 
-from ofz_desk.curve_math import ns_forward_rate, ns_zero_rate
+from ofz_desk.curve_math import fetch_moex_zcyc_on_date, ns_forward_rate, ns_zero_rate
 from ofz_desk.models import BotConfig, CurveSnapshot, TradeTransaction
 from ofz_desk.services import run_ofz_step
+
+# Опорные заседания СД ЦБ для таймлапса и быстрого перехода
+CBR_MEETINGS_PRESETS = [
+    {
+        "date": "2025-06-06",
+        "key_rate": "20.00%",
+        "decision": "-100 б.п.",
+        "score": -1.5,
+        "tag": "Разворот цикла",
+        "quote": "Инфляционное давление продолжает снижаться. Дальнейшие решения будут приниматься в зависимости от скорости и устойчивости снижения инфляции.",
+    },
+    {
+        "date": "2026-06-19",
+        "key_rate": "14.25%",
+        "decision": "-25 б.п.",
+        "score": +1.5,
+        "tag": "Бюджетный сигнал",
+        "quote": "Проинфляционные риски на будущее заметно выросли: бюджетная политика в ближайшие 3 года будет более стимулирующей.",
+    },
+    {
+        "date": "2026-07-24",
+        "key_rate": "14.00%",
+        "decision": "-25 б.п.",
+        "score": +0.5,
+        "tag": "Дно цикла",
+        "quote": "Текущий рост цен замедляется, однако инфляционные ожидания остаются повышенными.",
+    },
+    {
+        "date": "2026-09-11",
+        "key_rate": "14.00%",
+        "decision": "Пауза",
+        "score": +2.0,
+        "tag": "Bear Steepening",
+        "quote": "Текущее ценовое давление существенно усилилось, устойчивый рост цен ускорился до 5–6% из-за сокращения производственных мощностей.",
+    },
+    {
+        "date": "2026-10-23",
+        "key_rate": "14.00%",
+        "decision": "Пауза",
+        "score": +1.0,
+        "tag": "Опорное заседание",
+        "quote": "Банк России исходит из объявленных параметров бюджетной политики; в случае их изменения потребуется корректировка ДКП.",
+    },
+    {
+        "date": "2026-12-18",
+        "key_rate": "14.00%",
+        "decision": "Пауза (жесткая)",
+        "score": +3.0,
+        "tag": "Жесткий сигнал",
+        "quote": "Устойчивая инфляция возросла до 5–7%. Банк России будет оценивать целесообразность повышения ключевой ставки на ближайших заседаниях.",
+    },
+]
 
 
 class OfzLoginView(LoginView):
@@ -111,3 +164,102 @@ class RunCycleNowView(LoginRequiredMixin, View):
     def post(self, request):
         run_ofz_step()
         return redirect("ofz_dashboard")
+
+
+class CurveAnalyticsView(LoginRequiredMixin, TemplateView):
+    template_name = "ofz_desk/analytics.html"
+    login_url = reverse_lazy("ofz_login")
+
+    def get_context_data(self, **kwargs):
+        ctx = super().get_context_data(**kwargs)
+        ctx["meetings_json"] = CBR_MEETINGS_PRESETS
+        ctx["default_date"] = "2026-12-18"
+        ctx["today_str"] = date.today().isoformat()
+        return ctx
+
+
+class CurveHistoryApiView(LoginRequiredMixin, View):
+    login_url = reverse_lazy("ofz_login")
+
+    def _get_cached_curve(self, d: date | None) -> dict:
+        if d is None or d >= date.today():
+            return fetch_moex_zcyc_on_date(None)
+
+        cache_key = f"moex_zcyc_v1_{d.isoformat()}"
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        data = fetch_moex_zcyc_on_date(d)
+        cache.set(cache_key, data, timeout=86400 * 30)
+        return data
+
+    def get(self, request):
+        date_str = request.GET.get("date", "").strip()
+        compare_mode = request.GET.get("compare", "prev_day")  # prev_day | plus_30d | none
+        snapshot_id = request.GET.get("snapshot_id", "").strip()
+
+        try:
+            target_dt = date.fromisoformat(date_str) if date_str else date.today()
+        except ValueError:
+            return JsonResponse({"error": "Неверный формат даты (ожидается YYYY-MM-DD)"}, status=400)
+
+        try:
+            main_curve = self._get_cached_curve(target_dt)
+        except Exception as exc:
+            return JsonResponse({"error": str(exc)}, status=404)
+
+        # Загружаем кривую сравнения («призрак» для визуализации разворота)
+        compare_curve = None
+        if compare_mode == "prev_day":
+            try:
+                base_dt = date.fromisoformat(main_curve["actual_date"]) - timedelta(days=1)
+                compare_curve = self._get_cached_curve(base_dt)
+            except Exception:
+                compare_curve = None
+        elif compare_mode == "plus_30d":
+            try:
+                future_dt = min(date.fromisoformat(main_curve["actual_date"]) + timedelta(days=30), date.today())
+                compare_curve = self._get_cached_curve(future_dt)
+            except Exception:
+                compare_curve = None
+
+        # Внутридневные снимки нашего собственного бота за выбранную дату (если есть в БД)
+        actual_dt = date.fromisoformat(main_curve["actual_date"])
+        bot_snaps_qs = CurveSnapshot.objects.filter(created_at__date=actual_dt).order_by("created_at")
+        intraday_snapshots = [
+            {
+                "id": s.id,
+                "time": s.created_at.strftime("%H:%M"),
+                "rmse_bps": round(s.rmse_bps, 1),
+            }
+            for s in bot_snaps_qs
+        ]
+
+        # Если пользователь выбрал конкретный внутридневной срез нашего бота
+        bot_custom_curve = None
+        if snapshot_id.isdigit():
+            snap = CurveSnapshot.objects.filter(id=int(snapshot_id)).first()
+            if snap:
+                params = np.array([snap.b0, snap.b1, snap.b2, snap.tau])
+                tenors = np.linspace(0.25, 15.0, 60)
+                spot_vals = ns_zero_rate(tenors, params) * 100.0
+                fwd_vals = [ns_forward_rate(float(t), params) * 100.0 for t in tenors]
+                bot_custom_curve = {
+                    "time": snap.created_at.strftime("%H:%M"),
+                    "tenors": [round(float(t), 2) for t in tenors],
+                    "spot": [round(float(v), 2) for v in spot_vals],
+                    "forward": [round(float(v), 2) for v in fwd_vals],
+                }
+
+        # Считаем спред наклона 10Y - 0.25Y для сводной плашки
+        spot_arr = main_curve["spot"]
+        slope_bp = round((spot_arr[-1] - spot_arr[0]) * 100.0, 0) if len(spot_arr) >= 2 else 0
+
+        return JsonResponse({
+            "main": main_curve,
+            "compare": compare_curve,
+            "slope_10y_3m_bp": slope_bp,
+            "intraday_snapshots": intraday_snapshots,
+            "bot_custom_curve": bot_custom_curve,
+        })

@@ -32,10 +32,16 @@
 <div class="container">
     <div class="topbar">
         <h1>OFZ Yield Curve &amp; Roll-Down Desk (T-Invest Sandbox)</h1>
-        <form method="post" action="{% url 'ofz_run_cycle' %}">
-            {% csrf_token %}
-            <button type="submit" class="btn btn-green">Пересчитать кривую и выполнить цикл</button>
-        </form>
+        <div style="display: flex; align-items: center; gap: 12px;">
+            <a href="{% url 'ofz_analytics' %}" class="btn" style="display: inline-flex; align-items: center; gap: 6px; text-decoration: none; color: #3b82f6; border: 1px solid rgba(59, 130, 246, 0.45);">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                Аналитика КБД и ЦБ
+            </a>
+            <form method="post" action="{% url 'ofz_run_cycle' %}" style="margin: 0;">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-green">Пересчитать кривую и выполнить цикл</button>
+            </form>
+        </div>
     </div>
 
     <div class="kpi-row">
