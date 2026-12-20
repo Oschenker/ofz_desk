@@ -316,6 +316,9 @@
                     <label style="cursor: pointer; display: inline-flex; align-items: center; gap: 5px;">
                         <input type="checkbox" v-model="showBonds"> Выпуски ОФЗ
                     </label>
+                    <label style="cursor: pointer; display: inline-flex; align-items: center; gap: 5px;">
+                        <input type="checkbox" v-model="lockYAxis"> Фикс. шкала Y (11–22%)
+                    </label>
                 </div>
             </div>
 
@@ -464,6 +467,7 @@
                     padT: 20,
                     padB: 32,
                     xTicks: new Array(1, 2, 3, 5, 7, 10, 12, 15),
+                    lockYAxis: true,
                 };
             },
             computed: {
@@ -474,6 +478,9 @@
                     return this.botCustomCurve || this.mainCurve;
                 },
                 yBounds() {
+                    if (this.lockYAxis) {
+                        return { min: 11.0, max: 22.0 };
+                    }
                     if (!this.activeCurve) return { min: 10, max: 20 };
                     const vals = this.activeCurve.spot.slice();
                     if (this.showForward && this.activeCurve.forward) {
