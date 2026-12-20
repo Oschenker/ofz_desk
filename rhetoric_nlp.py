@@ -47,6 +47,17 @@ _CBR_DOVISH_TERMS = (
     r"пространств\w*\s+для\s+(дальнейшего\s+)?снижени\w*",
 )
 
+# Маркеры абзацев, относящихся к Future Outlook (сигнал на будущее и среднесрочные риски)
+_OUTLOOK_PARA_MARKERS = (
+    r"будет\s+оценивать\s+целесообразност",
+    r"будет\s+принимать\s+дальнейшие\s+решения",
+    r"допускает\s+возможност",
+    r"открывает\s+пространство",
+    r"проинфляционн\w*\s+риск",
+    r"дезинфляционн\w*\s+риск",
+    r"бюджетн\w*\s+политик",
+    r"на\s+среднесрочном\s+горизонте",
+)
 
 def _classify_tag(score: float) -> str:
     if score >= 0.35:
@@ -108,29 +119,36 @@ def _classify_sentence_cbr(sent_lower: str) -> tuple[int, list[str]]:
         return -1, dove_hits
     return 0, list()
 
+
 def score_and_highlight_release(raw_text: str, rate_delta_bps: int = 0) -> dict:
     """
-    Воспроизводит базовую методику оценки тональности коммуникаций Банка России:
-    Index = (N_hawk - N_dove) / N_total (нормированный индекс в диапазоне [-1.0, +1.0]).
+    Разделяет текст пресс-релиза ЦБ на две ортогональные компоненты:
+    1) Future Outlook (ось X) — Forward Guidance, баланс среднесрочных рисков и бюджетный сигнал;
+    2) Current Stance (ось Y) — оценка текущей инфляции, спроса, кредитования и ДКУ.
     """
     clean_body = _extract_clean_body(raw_text)
     if not clean_body.strip():
         fallback = round(max(-1.0, min(1.0, rate_delta_bps / 200.0)), 3)
         return {
             "score": fallback,
+            "current_score": fallback,
             "tag": _classify_tag(fallback),
             "signals": list(),
             "highlighted_html": "",
         }
 
     paragraphs = [p.strip() for p in clean_body.split("\n") if len(p.strip()) > 20]
-    n_total = 0
-    n_hawk = 0
-    n_dove = 0
+    out_total, out_hawk, out_dove = 0, 0, 0
+    cur_total, cur_hawk, cur_dove = 0, 0, 0
+
     signals = list()
     highlighted_paragraphs = list()
 
-    for para in paragraphs:
+    for p_idx, para in enumerate(paragraphs):
+        p_low = para.lower()
+        is_outlook_para = (p_idx == 1) or any(re.search(pat, p_low) for pat in _OUTLOOK_PARA_MARKERS)
+        axis_label = "Outlook" if is_outlook_para else "Current"
+
         sentences = re.split(r"(?<=[.!?])\s+", para)
         rendered_sents = list()
 
@@ -138,27 +156,38 @@ def score_and_highlight_release(raw_text: str, rate_delta_bps: int = 0) -> dict:
             s_clean = sent.strip()
             if len(s_clean) < 15:
                 continue
-            n_total += 1
+
+            if is_outlook_para:
+                out_total += 1
+            else:
+                cur_total += 1
+
             pol, markers = _classify_sentence_cbr(s_clean.lower())
             safe_sent = html.escape(s_clean)
 
             if pol == 1:
-                n_hawk += 1
-                badge = f"<span class='hl-tag hl-hawk'>Ястреб: {', '.join(markers[:3])}</span>"
+                if is_outlook_para:
+                    out_hawk += 1
+                else:
+                    cur_hawk += 1
+                badge = f"<span class='hl-tag hl-hawk'>[{axis_label}] Ястреб: {', '.join(markers[:3])}</span>"
                 rendered_sents.append(f"<mark class='hl-hawk-bg'>{safe_sent} {badge}</mark>")
                 signals.append({
                     "sentence": s_clean,
-                    "section": f"Маркеры: {', '.join(markers[:3])}",
+                    "section": f"{axis_label}: {', '.join(markers[:3])}",
                     "weight": 1.0,
                     "polarity": "hawkish",
                 })
             elif pol == -1:
-                n_dove += 1
-                badge = f"<span class='hl-tag hl-dove'>Голубь: {', '.join(markers[:3])}</span>"
+                if is_outlook_para:
+                    out_dove += 1
+                else:
+                    cur_dove += 1
+                badge = f"<span class='hl-tag hl-dove'>[{axis_label}] Голубь: {', '.join(markers[:3])}</span>"
                 rendered_sents.append(f"<mark class='hl-dove-bg'>{safe_sent} {badge}</mark>")
                 signals.append({
                     "sentence": s_clean,
-                    "section": f"Маркеры: {', '.join(markers[:3])}",
+                    "section": f"{axis_label}: {', '.join(markers[:3])}",
                     "weight": -1.0,
                     "polarity": "dovish",
                 })
@@ -168,12 +197,13 @@ def score_and_highlight_release(raw_text: str, rate_delta_bps: int = 0) -> dict:
         if rendered_sents:
             highlighted_paragraphs.append(f"<p>{' '.join(rendered_sents)}</p>")
 
-    # Эталонная формула нормированного баланса тональности ЦБ: (N_hawk - N_dove) / N_total
-    net_index = round((n_hawk - n_dove) / max(n_total, 1), 3)
+    outlook_index = round((out_hawk - out_dove) / max(out_total, 1), 3)
+    current_index = round((cur_hawk - cur_dove) / max(cur_total, 1), 3)
 
     return {
-        "score": net_index,
-        "tag": _classify_tag(net_index),
+        "score": outlook_index,
+        "current_score": current_index,
+        "tag": _classify_tag(outlook_index),
         "signals": signals,
         "highlighted_html": "\n".join(highlighted_paragraphs),
     }
@@ -184,13 +214,13 @@ def recalculate_all_rhetoric() -> int:
     releases = list(CbrMeetingRelease.objects.all())
     for rel in releases:
         res = score_and_highlight_release(rel.raw_text, rel.rate_delta_bps)
-        rel.rhetoric_score = res.get("score", 0.0)
+        rel.future_outlook_score = res.get("score", 0.0)
         rel.regime_tag = res.get("tag", "")
         rel.matched_signals = res.get("signals", list())
 
     if releases:
         CbrMeetingRelease.objects.bulk_update(
-            releases, ("rhetoric_score", "regime_tag", "matched_signals")
+            releases, ("future_outlook_score", "regime_tag", "matched_signals")
         )
     return len(releases)
 
@@ -301,7 +331,7 @@ def upsert_single_cbr_meeting(
         obj.raw_text = found_text
 
     res = score_and_highlight_release(obj.raw_text, obj.rate_delta_bps)
-    obj.rhetoric_score = res.get("score", 0.0)
+    obj.future_outlook_score = res.get("score", 0.0)
     obj.regime_tag = res.get("tag", "")
     obj.matched_signals = res.get("signals", list())
 
@@ -439,7 +469,7 @@ def _run_sync_background(years_back: int = 3):
                     obj.raw_text = text
 
             res = score_and_highlight_release(obj.raw_text, obj.rate_delta_bps)
-            obj.rhetoric_score = res.get("score", 0.0)
+            obj.future_outlook_score = res.get("score", 0.0)
             obj.regime_tag = res.get("tag", "")
             obj.matched_signals = res.get("signals", list())
 

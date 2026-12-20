@@ -264,8 +264,8 @@
             <div class="card">
                 <div class="card-title">
                     <span>Фазовый портрет ДКП (Риторика X · Ставка Y)</span>
-                    <span v-if="activeMeeting" class="badge" :class="activeMeeting.score > 0.4 ? 'badge-hawk' : (activeMeeting.score < -0.4 ? 'badge-dove' : 'badge-neut')">
-                        X=[[ activeMeeting.score > 0 ? '+' + activeMeeting.score : activeMeeting.score ]] | Y=[[ activeMeeting.key_rate ]]
+                    <span v-if="activeMeeting" class="badge" :class="activeMeeting.future_score > 0.4 ? 'badge-hawk' : (activeMeeting.future_score < -0.4 ? 'badge-dove' : 'badge-neut')">
+                        X=[[ activeMeeting.future_score > 0 ? '+' + activeMeeting.future_score : activeMeeting.future_score ]] | Y=[[ activeMeeting.key_rate ]]
                     </span>
                 </div>
 
@@ -327,10 +327,10 @@
                     <!-- Точки всех заседаний (кликабельны!) -->
                     <g v-for="(m, idx) in meetings" :key="'pt-' + m.date">
                         <circle
-                            :cx="phaseX(m.score)"
+                            :cx="phaseX(m.future_score)"
                             :cy="phaseY(m.key_rate_num)"
                             :r="m.date === selectedDate ? 8 : 4.5"
-                            :fill="m.date === selectedDate ? '#3b82f6' : (m.score > 0.4 ? '#ef4444' : (m.score < -0.4 ? '#10b981' : '#f59e0b'))"
+                            :fill="m.date === selectedDate ? '#3b82f6' : (m.future_score > 0.4 ? '#ef4444' : (m.future_score < -0.4 ? '#10b981' : '#f59e0b'))"
                             stroke="#0b0e14"
                             stroke-width="1.5"
                             style="cursor: pointer;"
@@ -338,12 +338,12 @@
                         />
                         <text
                             v-if="m.date === selectedDate"
-                            :x="phaseX(m.score)"
+                            :x="phaseX(m.future_score)"
                             :y="phaseY(m.key_rate_num) - 12"
                             fill="#e6ebf5"
                             font-size="11"
                             font-weight="bold"
-                            :text-anchor="m.score > 4.0 ? 'end' : (m.score < -3.0 ? 'start' : 'middle')"
+                            :text-anchor="m.future_score > 4.0 ? 'end' : (m.future_score < -3.0 ? 'start' : 'middle')"
                         >[[ m.date ]]</text>
                     </g>
                 </svg>
@@ -554,7 +554,7 @@
                     <div class="card-title">
                         <span>
                             Полный пресс-релиз Банка России от [[ activeMeeting.date ]] —
-                            Скоринг: <strong style="color: var(--amber);">[[ activeMeeting.score > 0 ? '+' + activeMeeting.score : activeMeeting.score ]]</strong> ([[ activeMeeting.tag ]])
+                            Скоринг: <strong style="color: var(--amber);">[[ activeMeeting.future_score > 0 ? '+' + activeMeeting.future_score : activeMeeting.future_score ]]</strong> ([[ activeMeeting.tag ]])
                         </span>
                         <a v-if="activeMeeting.source_url" :href="activeMeeting.source_url" target="_blank" style="color: var(--accent); text-decoration: none;">
                             Источник cbr.ru ↗
@@ -653,8 +653,8 @@
                                 <td style="padding: 7px 6px; color: var(--muted);">[[ m.release_time || '13:30' ]]</td>
                                 <td style="padding: 7px 6px;">[[ m.key_rate ]]</td>
                                 <td style="padding: 7px 6px;">
-                                    <span class="badge" :class="m.score > 0.1 ? 'badge-hawk' : (m.score < -0.1 ? 'badge-dove' : 'badge-neut')">
-                                        [[ m.score > 0 ? '+' + m.score : m.score ]]
+                                    <span class="badge" :class="m.future_score > 0.1 ? 'badge-hawk' : (m.future_score < -0.1 ? 'badge-dove' : 'badge-neut')">
+                                        [[ m.future_score > 0 ? '+' + m.future_score : m.future_score ]]
                                     </span>
                                 </td>
                                 <td style="padding: 7px 6px;">
@@ -739,7 +739,7 @@
                     pPadR: 20,
                     pPadT: 24,
                     pPadB: 28,
-                    phaseYTicks: new Array(8, 10, 12, 14, 16, 18, 20, 22),
+                    phaseYTicks: new Array(-0.6, -0.4, -0.2, 0, 0.2, 0.4, 0.6),
                     syncState: { running: false, progress: 0, total: 0, current_date: "" },
                     syncPollId: null,
                     regressionStats: null,
@@ -804,10 +804,10 @@
                     for (let i = 1; i < this.meetings.length; i++) {
                         const prev = this.meetings.at(i - 1);
                         const cur = this.meetings.at(i);
-                        const x1 = this.phaseX(prev.score);
-                        const y1 = this.phaseY(prev.key_rate_num);
-                        const x2 = this.phaseX(cur.score);
-                        const y2 = this.phaseY(cur.key_rate_num);
+                        const x1 = this.phaseX(prev.future_score);
+                        const y1 = this.phaseY(prev.current_score);
+                        const x2 = this.phaseX(cur.future_score);
+                        const y2 = this.phaseY(cur.current_score);
 
                         // Сдвигаем контрольную точку дуги перпендикулярно отрезку, чтобы стрелки на одной ставке не сливались
                         const dx = x2 - x1;
@@ -831,7 +831,7 @@
                     }
                     let maxAbs = 0.25;
                     for (const m of this.meetings) {
-                        const a = Math.abs(m.score || 0);
+                        const a = Math.abs(m.future_score || 0);
                         if (a > maxAbs) maxAbs = a;
                     }
                     const bound = Math.ceil((maxAbs + 0.05) * 10) / 10;
@@ -1050,10 +1050,10 @@
                     };
                     img.src = svgBase64;
                 },
-                phaseX(score) {
+                phaseX(future_score) {
                     const { min, max } = this.phaseXBounds;
                     const w = this.phaseW - this.pPadL - this.pPadR;
-                    const ratio = (score - min) / Math.max(max - min, 1.0);
+                    const ratio = (future_score - min) / Math.max(max - min, 1.0);
                     return this.pPadL + ratio * w;
                 },
                 phaseY(rate) {

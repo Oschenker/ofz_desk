@@ -101,7 +101,8 @@ class CbrMeetingRelease(models.Model):
     release_time = models.CharField(max_length=8, default="13:30", help_text="Время публикации релиза (ЧЧ:ММ, например 13:30 или 10:30)")
     key_rate = models.FloatField(help_text="Ключевая ставка после заседания, %")
     rate_delta_bps = models.IntegerField(default=0, help_text="Изменение ставки на заседании, б.п.")
-    rhetoric_score = models.FloatField(default=0.0, db_index=True, help_text="Координата X фазовой плоскости")
+    current_stance_score = models.FloatField(default=0.0, help_text="Координата Y фазовой плоскости: оценка текущей ситуации (Current Stance)")
+    future_outlook_score = models.FloatField(default=0.0, db_index=True, help_text="Координата X фазовой плоскости")
     regime_tag = models.CharField(max_length=64, blank=True, default="")
     source_url = models.URLField(blank=True, default="")
     raw_text = models.TextField(blank=True, default="")
@@ -115,4 +116,4 @@ class CbrMeetingRelease(models.Model):
         ordering:typing.ClassVar = ["meeting_date"]
 
     def __str__(self):
-        return f"{self.meeting_date} | КС={self.key_rate}% | Score={self.rhetoric_score:+.2f}"
+        return f"{self.meeting_date} | КС={self.key_rate}% | Current Stance = {self.current_stance_score} | Future Score={self.future_outlook_score:+.2f}"
