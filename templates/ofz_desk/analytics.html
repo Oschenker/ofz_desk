@@ -263,10 +263,10 @@
             <!-- ЛЕВОЕ ОКНО: ФАЗОВАЯ ПЛОСКОСТЬ ДКП (РИТОРИКА X vs СТАВКА Y) -->
             <div class="card">
                 <div class="card-title">
-                    <span>Фазовый портрет ДКП (Риторика X · Ставка Y)</span>
-                    <span v-if="activeMeeting" class="badge" :class="activeMeeting.future_score > 0.4 ? 'badge-hawk' : (activeMeeting.future_score < -0.4 ? 'badge-dove' : 'badge-neut')">
-                        X=[[ activeMeeting.future_score > 0 ? '+' + activeMeeting.future_score : activeMeeting.future_score ]] | Y=[[ activeMeeting.key_rate ]]
-                    </span>
+                <span>Фазовый портрет ДКП (Outlook X · Current Stance Y)</span>
+                <span v-if="activeMeeting" class="badge" :class="activeMeeting.score > 0.1 ? 'badge-hawk' : (activeMeeting.score < -0.1 ? 'badge-dove' : 'badge-neut')">
+                    X=[[ activeMeeting.score > 0 ? '+' + activeMeeting.score : activeMeeting.score ]] | Y=[[ activeMeeting.current_score > 0 ? '+' + activeMeeting.current_score : activeMeeting.current_score ]]
+                </span>
                 </div>
 
                 <svg class="curve-svg" :viewBox="`0 0 ${phaseW} ${phaseH}`" preserveAspectRatio="none">
@@ -285,8 +285,9 @@
 
                     <!-- Вертикальная ось X = 0 (нейтральная риторика) -->
                     <line :x1="phaseX(0)" :x2="phaseX(0)" :y1="pPadT" :y2="phaseH - pPadB" stroke="rgba(148, 163, 184, 0.35)" stroke-dasharray="4,4" />
-                    <text :x="phaseX(0) - 10" :y="pPadT + 14" fill="#6ee7b7" font-size="11" text-anchor="end">← Голубиный прогноз</text>
-                    <text :x="phaseX(0) + 10" :y="pPadT + 14" fill="#fca5a5" font-size="11" text-anchor="start">Ястребиный прогноз →</text>
+                    <text :x="phaseX(0) + 8" :y="pPadT + 28" fill="#fca5a5" font-size="10">↑ Жесткие факты (Current +)</text>
+                    <text :x="phaseX(0) + 8" :y="phaseH - pPadB - 8" fill="#6ee7b7" font-size="10">↓ Мягкие факты (Current −)</text>
+
 
                     <!-- Вертикальная сетка индекса риторики X -->
                     <g v-for="rx in phaseXTicks" :key="'px-' + rx">
@@ -309,8 +310,21 @@
 
                     <!-- Горизонтальная сетка ключевой ставки Y -->
                     <g v-for="ry in phaseYTicks" :key="'py-' + ry">
-                        <line :x1="pPadL" :x2="phaseW - pPadR" :y1="phaseY(ry)" :y2="phaseY(ry)" stroke="rgba(132, 146, 166, 0.14)" />
-                        <text :x="pPadL - 6" :y="phaseY(ry) + 4" fill="#8492a6" font-size="11" text-anchor="end">[[ ry ]]%</text>
+                        <line
+                            :x1="pPadL"
+                            :x2="phaseW - pPadR"
+                            :y1="phaseY(ry)"
+                            :y2="phaseY(ry)"
+                            :stroke="ry === 0 ? 'rgba(148, 163, 184, 0.45)' : 'rgba(132, 146, 166, 0.14)'"
+                            :stroke-dasharray="ry === 0 ? '4,4' : 'none'"
+                        />
+                        <text
+                            :x="pPadL - 6"
+                            :y="phaseY(ry) + 4"
+                            fill="#8492a6"
+                            font-size="10"
+                            text-anchor="end"
+                        >[[ ry > 0 ? '+' + ry.toFixed(1) : ry.toFixed(1) ]]</text>
                     </g>
 
                     <!-- Траектория переходов со стрелками -->
@@ -327,10 +341,10 @@
                     <!-- Точки всех заседаний (кликабельны!) -->
                     <g v-for="(m, idx) in meetings" :key="'pt-' + m.date">
                         <circle
-                            :cx="phaseX(m.future_score)"
-                            :cy="phaseY(m.key_rate_num)"
+                            :cx="phaseX(m.score)"
+                            :cy="phaseY(m.current_score || 0)"
                             :r="m.date === selectedDate ? 8 : 4.5"
-                            :fill="m.date === selectedDate ? '#3b82f6' : (m.future_score > 0.4 ? '#ef4444' : (m.future_score < -0.4 ? '#10b981' : '#f59e0b'))"
+                            :fill="m.date === selectedDate ? '#3b82f6' : (m.score > 0.1 ? '#ef4444' : (m.score < -0.1 ? '#10b981' : '#f59e0b'))"
                             stroke="#0b0e14"
                             stroke-width="1.5"
                             style="cursor: pointer;"
@@ -338,12 +352,12 @@
                         />
                         <text
                             v-if="m.date === selectedDate"
-                            :x="phaseX(m.future_score)"
-                            :y="phaseY(m.key_rate_num) - 12"
+                            :x="phaseX(m.score)"
+                            :y="phaseY(m.current_score || 0) - 12"
                             fill="#e6ebf5"
                             font-size="11"
                             font-weight="bold"
-                            :text-anchor="m.future_score > 4.0 ? 'end' : (m.future_score < -3.0 ? 'start' : 'middle')"
+                            :text-anchor="m.score > 0.25 ? 'end' : (m.score < -0.25 ? 'start' : 'middle')"
                         >[[ m.date ]]</text>
                     </g>
                 </svg>
@@ -1056,10 +1070,10 @@
                     const ratio = (future_score - min) / Math.max(max - min, 1.0);
                     return this.pPadL + ratio * w;
                 },
-                phaseY(rate) {
+                phaseY(curScore) {
                     const h = this.phaseH - this.pPadT - this.pPadB;
-                    const clamped = Math.max(7.0, Math.min(22.0, rate));
-                    return this.phaseH - this.pPadB - ((clamped - 7.0) / 15.0) * h;
+                    const clamped = Math.max(-0.75, Math.min(0.75, curScore));
+                    return this.phaseH - this.pPadB - ((clamped + 0.75) / 1.5) * h;
                 },
                 getCsrfToken() {
                     const match = document.cookie.match(/csrftoken=([^;]+)/);
