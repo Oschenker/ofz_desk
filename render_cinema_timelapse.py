@@ -235,83 +235,70 @@ def _extract_mp4_frames(d_str: str, num_frames: int, work_dir: Path) -> list[Pat
     except Exception:
         return list()
 
+import textwrap
+
 def render_conference_with_phrases(
     rel: CbrMeetingRelease,
     phrases: list[tuple[str, int]],
     progress: float,
     bg_frame_path: Path | None = None,
 ) -> Image.Image:
+    """
+    Чистый киношный кадр пресс-конференции:
+    без цветных рамок — крупные субтитры с мягкой тенью сменяют друг друга в нижней трети кадра.
+    """
     d_str = rel.meeting_date.isoformat()
     bg: Image.Image | None = None
 
     if bg_frame_path is not None and bg_frame_path.exists():
         bg = Image.open(bg_frame_path).convert("RGBA")
     else:
-        base_dir = Path(settings.BASE_DIR)
-        for folder in (
-            base_dir / "ofz_desk" / "static" / "ofz_desk" / "clips",
-            base_dir / "staticfiles" / "ofz_desk" / "clips",
-            base_dir / "media" / "clips",
-        ):
-            for fname in (f"nabiullina_{d_str}.jpg", f"{d_str}.jpg", "nabiullina.jpg"):
-                p = folder / fname
-                if p.exists():
-                    bg = Image.open(p).convert("RGBA").resize((W, H))
-                    break
-            if bg is not None:
-                break
+        bg = Image.new("RGBA", (W, H), (14, 18, 26, 255))
 
-    if bg is None:
-        bg = Image.new("RGBA", (W, H), (18, 24, 38, 255))
-        b_draw = ImageDraw.Draw(bg)
-        b_draw.text((W // 2, 160), "ПРЕСС-КОНФЕРЕНЦИЯ БАНКА РОССИИ", font=FONT_SUB, fill=(148, 163, 184, 180), anchor="mm")
+    # Киношное затемнение нижней трети кадра (градиентная виньетка под титры)
+    grad = np.zeros((H, W, 4), dtype=np.uint8)
+    alpha_ramp = np.clip(np.linspace(45, 215, H), 45, 215).astype(np.uint8)
+    grad[:, :, 0] = 8
+    grad[:, :, 1] = 10
+    grad[:, :, 2] = 15
+    grad[:, :, 3] = alpha_ramp[:, None]
+    composed = Image.alpha_composite(bg, Image.fromarray(grad, mode="RGBA"))
 
-    dim = Image.new("RGBA", (W, H), (8, 11, 18, 115))
-    composed = Image.alpha_composite(bg, dim)
     layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(layer)
 
-    draw.rounded_rectangle((75, 50, 660, 98), radius=8, fill=(30, 58, 138, 225))
-    draw.text((95, 62), f"ПРЕСС-КОНФЕРЕНЦИЯ ЦБ РФ · {d_str}", font=FONT_SMALL, fill=(219, 234, 254, 255))
+    # Строгий титр в левом верхнем углу без ярких плашек
+    draw.text((85, 52), f"ПРЕСС-КОНФЕРЕНЦИЯ БАНКА РОССИИ  ·  {d_str}", font=FONT_SUB, fill=(203, 213, 225, 220))
 
-    slots = ((100, 260), (W - 100, 470), (100, 680))
-    for idx in range(min(len(phrases), 3)):
-        ph_text, pol = phrases[idx]
-        local_t = max(0.0, min(1.0, (progress - idx * 0.25) / 0.22))
-        if local_t <= 0.01:
-            continue
+    # Поочередная смена фраз на одном месте в нижней части экрана
+    n_ph = min(len(phrases), 3)
+    if n_ph > 0:
+        slot_len = 1.0 / n_ph
+        idx = min(n_ph - 1, int(progress / slot_len))
+        local_u = (progress - idx * slot_len) / slot_len
 
-        a_box = int(235 * smoothstep(local_t))
-        a_txt = int(255 * smoothstep(local_t))
-        border_rgb = (239, 68, 68) if pol >= 0 else (16, 185, 129)
-        bg_rgb = (45, 14, 20) if pol >= 0 else (10, 42, 32)
-
-        bbox = draw.textbbox((0, 0), f"«{ph_text}»", font=FONT_SPEECH)
-        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-        px, py = slots[idx]
-        if idx == 1:
-            bx2 = px
-            bx1 = max(80, px - tw - 54)
+        # Плавное появление (0..0.22), удержание (0.22..0.78), плавное растворение (0.78..1.0)
+        if local_u < 0.22:
+            t_alpha = smoothstep(local_u / 0.22)
+        elif local_u > 0.78:
+            t_alpha = smoothstep((1.0 - local_u) / 0.22)
         else:
-            bx1 = px
-            bx2 = min(W - 80, px + tw + 54)
-        by1, by2 = py, py + th + 40
+            t_alpha = 1.0
 
-        draw.rounded_rectangle((bx1, by1, bx2, by2), radius=14, fill=(*bg_rgb, a_box), outline=(*border_rgb, a_txt), width=3)
-        draw.text((bx1 + 27, by1 + 17), f"«{ph_text}»", font=FONT_SPEECH, fill=(255, 255, 255, a_txt))
+        ph_text, pol = phrases[idx]
+        wrapped = textwrap.wrap(f"«{ph_text}»", width=54)
+        a_txt = int(255 * t_alpha)
+        a_shd = int(210 * t_alpha)
+        txt_rgb = (255, 110, 110) if pol > 0 else ((74, 222, 128) if pol < 0 else (248, 250, 252))
+
+        base_y = H - 185 - (len(wrapped) - 1) * 26
+        for l_i, line_str in enumerate(wrapped):
+            ly = base_y + l_i * 52
+            # Мягкая темная тень под буквами для 100% читаемости без рамки
+            draw.text((W // 2 + 2, ly + 2), line_str, font=FONT_SPEECH, fill=(0, 0, 0, a_shd), anchor="mm")
+            draw.text((W // 2, ly), line_str, font=FONT_SPEECH, fill=(*txt_rgb, a_txt), anchor="mm")
 
     return Image.alpha_composite(composed, layer)
-
-def render_methodology_screen(alpha: float) -> Image.Image:
-    bg = Image.new("RGBA", (W, H), (8, 10, 15, 255))
-    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(layer)
-    a = int(255 * alpha)
-
-    draw.text((W // 2, H // 2 - 75), "NLP-модель анализа пресс-релизов (методика Лограна — Макдональда)", font=FONT_METHOD_MAIN, fill=(248, 250, 252, a), anchor="mm")
-    draw.text((W // 2, H // 2 + 15), "Оценивает сентимент текста в двухмерной плоскости:", font=FONT_METHOD_SUB, fill=(148, 163, 184, a), anchor="mm")
-    draw.text((W // 2, H // 2 + 72), "ТЕКУЩЕЕ СОСТОЯНИЕ (Current Stance)   ×   ПРОГНОЗ (Future Outlook)", font=FONT_METHOD_SUB, fill=(96, 165, 250, a), anchor="mm")
-    return Image.alpha_composite(bg, layer)
 
 def render_phase_fullscreen(
     all_nodes: list[dict],
@@ -322,19 +309,22 @@ def render_phase_fullscreen(
     phrases: list[tuple[str, int]],
     phrase_alpha: float,
 ) -> Image.Image:
-    img = Image.new("RGBA", (W, H), (11, 14, 20, 255))
+    """
+    Строгая координатная плоскость в стиле Bloomberg/РБК:
+    без кислотных прямоугольников и лишних линий — только чистый крест осей и вектор перехода.
+    """
+    img = Image.new("RGBA", (W, H), (10, 13, 19, 255))
     draw = ImageDraw.Draw(img)
 
-    draw.text((90, 36), "ФАЗОВАЯ ПЛОСКОСТЬ РИТОРИКИ ЦБ (Модель Лограна — Макдональда)", font=FONT_TITLE, fill=(248, 250, 252, 255))
-    draw.text((W - 90, 42), "Ось X: Прогноз   ·   Ось Y: Текущее состояние", font=FONT_SUB, fill=(148, 163, 184, 255), anchor="ra")
+    draw.text((90, 40), "ИНДЕКС РИТОРИКИ БАНКА РОССИИ  ·  МОДЕЛЬ ЛОГРАНА — МАКДОНАЛЬДА", font=FONT_TITLE, fill=(241, 245, 249, 255))
 
-    px1, py1, px2, py2 = 110, 105, W - 110, H - 80
-    draw.rounded_rectangle((px1, py1, px2, py2), radius=16, fill=(17, 23, 36, 255), outline=(51, 65, 85, 255), width=2)
+    px1, py1, px2, py2 = 130, 110, W - 130, H - 85
+    draw.rounded_rectangle((px1, py1, px2, py2), radius=12, fill=(15, 20, 30, 255), outline=(42, 54, 74, 255), width=2)
 
     x_min, x_max = bounds.get("x_min", -0.25), bounds.get("x_max", 0.45)
     y_min, y_max = bounds.get("y_min", -0.25), bounds.get("y_max", 0.35)
-    plot_l, plot_r = px1 + 95, px2 - 95
-    plot_t, plot_b = py1 + 75, py2 - 75
+    plot_l, plot_r = px1 + 110, px2 - 110
+    plot_t, plot_b = py1 + 80, py2 - 80
 
     def map_px(vx: float) -> float:
         return plot_l + ((vx - x_min) / max(x_max - x_min, 0.1)) * (plot_r - plot_l)
@@ -349,45 +339,82 @@ def render_phase_fullscreen(
     cur_x = n0.get("x", 0.0) + (n1.get("x", 0.0) - n0.get("x", 0.0)) * step_u
     cur_y = n0.get("y", 0.0) + (n1.get("y", 0.0) - n0.get("y", 0.0)) * step_u
 
+    # Тонкая координатная сетка
+    for gx_v in (-0.2, -0.1, 0.1, 0.2, 0.3, 0.4):
+        if x_min < gx_v < x_max:
+            gx = map_px(gx_v)
+            draw.line((gx, plot_t, gx, plot_b), fill=(30, 41, 59, 180), width=1)
+    for gy_v in (-0.2, -0.1, 0.1, 0.2, 0.3):
+        if y_min < gy_v < y_max:
+            gy = map_py(gy_v)
+            draw.line((plot_l, gy, plot_r, gy), fill=(30, 41, 59, 180), width=1)
+
+    # Деликатное полупрозрачное свечение квадрантов (без ярких кирпичей)
     hawk_heat = max(0.0, min(1.0, (cur_x / max(x_max, 0.2)) * 0.65 + (cur_y / max(y_max, 0.2)) * 0.35))
-    draw.rectangle((x0_pix, plot_t, plot_r, y0_pix), fill=(239, 68, 68, int(40 + 135 * hawk_heat)))
-    draw.rectangle((plot_l, y0_pix, x0_pix, plot_b), fill=(16, 185, 129, 35))
+    draw.rectangle((x0_pix, plot_t, plot_r, y0_pix), fill=(239, 68, 68, int(14 + 34 * hawk_heat)))
+    draw.rectangle((plot_l, y0_pix, x0_pix, plot_b), fill=(16, 185, 129, 16))
 
-    draw.line((x0_pix, plot_t, x0_pix, plot_b), fill=(226, 232, 240, 230), width=3)
-    draw.line((plot_l, y0_pix, plot_r, y0_pix), fill=(226, 232, 240, 230), width=3)
+    # Главные оси координат
+    draw.line((x0_pix, plot_t, x0_pix, plot_b), fill=(148, 163, 184, 210), width=2)
+    draw.line((plot_l, y0_pix, plot_r, y0_pix), fill=(148, 163, 184, 210), width=2)
 
-    draw.text((x0_pix + 16, plot_t + 10), "↑ ТЕКУЩЕЕ СОСТОЯНИЕ (Жесткие факты)", font=FONT_AXIS_BIG, fill=(252, 165, 165, 255))
-    draw.text((x0_pix + 16, plot_b - 36), "↓ ТЕКУЩЕЕ СОСТОЯНИЕ (Мягкие факты)", font=FONT_AXIS_BIG, fill=(110, 231, 183, 255))
-    draw.text((plot_r - 12, y0_pix - 36), "ПРОГНОЗ (Ястреб) →", font=FONT_AXIS_BIG, fill=(252, 165, 165, 255), anchor="ra")
-    draw.text((plot_l + 12, y0_pix - 36), "← ПРОГНОЗ (Голубь)", font=FONT_AXIS_BIG, fill=(110, 231, 183, 255))
+    # Строгие подписи осей по краям рамки (никогда не пересекаются с точкой)
+    draw.text((x0_pix, py1 + 26), "↑  ТЕКУЩЕЕ СОСТОЯНИЕ: ЖЕСТКО (Инфляция / Спрос)", font=FONT_SMALL, fill=(252, 165, 165, 230), anchor="mm")
+    draw.text((x0_pix, py2 - 26), "↓  ТЕКУЩЕЕ СОСТОЯНИЕ: МЯГКО (Замедление цен)", font=FONT_SMALL, fill=(110, 231, 183, 230), anchor="mm")
+    draw.text((plot_r, y0_pix + 22), "ПРОГНОЗ: ЯСТРЕБ →", font=FONT_SMALL, fill=(252, 165, 165, 230), anchor="ra")
+    draw.text((plot_l, y0_pix + 22), "← ПРОГНОЗ: ГОЛУБЬ", font=FONT_SMALL, fill=(110, 231, 183, 230))
 
-    if prev_idx >= 1:
-        hist = [(map_px(all_nodes[k].get("x", 0.0)), map_py(all_nodes[k].get("y", 0.0))) for k in range(prev_idx + 1)]
-        draw.line(hist, fill=(100, 116, 139, 170), width=3)
-        for hx, hy in hist:
-            draw.ellipse((hx - 5, hy - 5, hx + 5, hy + 5), fill=(148, 163, 184, 200))
-
+    # Только один чистый вектор текущего перехода (n0 -> n1)
     p0 = (map_px(n0.get("x", 0.0)), map_py(n0.get("y", 0.0)))
     p1 = (map_px(cur_x), map_py(cur_y))
-    dot_rgb = (239, 68, 68) if cur_x > 0.05 else (16, 185, 129)
-    draw.line((p0, p1), fill=(*dot_rgb, 255), width=6)
+    dot_rgb = (239, 68, 68) if cur_x > 0.05 else ((16, 185, 129) if cur_x < -0.05 else (245, 158, 11))
 
+    # Прошлая точка
+    draw.ellipse((p0[0] - 6, p0[1] - 6, p0[0] + 6, p0[1] + 6), fill=(148, 163, 184, 220))
+    draw.text((p0[0], p0[1] + 18), n0.get("date_str", ""), font=FONT_SMALL, fill=(148, 163, 184, 200), anchor="mm")
+
+    # Вектор и текущая точка
+    draw.line((p0, p1), fill=(*dot_rgb, 255), width=5)
     cx, cy = p1
-    draw.ellipse((cx - 30, cy - 30, cx + 30, cy + 30), fill=(*dot_rgb, 95))
-    draw.ellipse((cx - 12, cy - 12, cx + 12, cy + 12), fill=(*dot_rgb, 255), outline=(255, 255, 255, 255), width=3)
-    draw.text((cx, cy - 42), f"{n1.get('date_str')}   (Прогноз: {cur_x:+.2f} | Состояние: {cur_y:+.2f})", font=FONT_AXIS_BIG, fill=(255, 255, 255, 255), anchor="mm")
+    draw.ellipse((cx - 26, cy - 26, cx + 26, cy + 26), fill=(*dot_rgb, 65))
+    draw.ellipse((cx - 10, cy - 10, cx + 10, cy + 10), fill=(*dot_rgb, 255), outline=(255, 255, 255, 255), width=3)
 
+    # Умное выравнивание подписи точки (если точка справа — подпись влево от нее)
+    lbl_anchor = "ra" if cur_x > 0.15 else ("la" if cur_x < -0.10 else "mm")
+    lbl_dx = -18 if cur_x > 0.15 else (18 if cur_x < -0.10 else 0)
+    draw.text(
+        (cx + lbl_dx, cy - 28),
+        f"{n1.get('date_str')}  (Прогноз {cur_x:+.2f} · Состояние {cur_y:+.2f})",
+        font=FONT_AXIS_BIG,
+        fill=(255, 255, 255, 255),
+        anchor=lbl_anchor,
+    )
+
+    # Лаконичные цитаты без рамок в левой части экрана
     if phrases and phrase_alpha > 0.05:
-        a_p = int(240 * phrase_alpha)
-        fy = plot_t + 65
+        a_p = int(235 * phrase_alpha)
+        fy = plot_t + 30
         for ph_text, pol in phrases[:2]:
-            col_b = (239, 68, 68, a_p) if pol >= 0 else (16, 185, 129, a_p)
-            draw.rounded_rectangle((plot_l + 18, fy, plot_l + 770, fy + 48), radius=10, fill=(11, 14, 20, int(225 * phrase_alpha)), outline=col_b, width=2)
-            short_ph = ph_text if len(ph_text) <= 58 else ph_text[:55] + "..."
-            draw.text((plot_l + 34, fy + 12), f"«{short_ph}»", font=FONT_SMALL, fill=(248, 250, 252, a_p))
-            fy += 58
+            col_t = (252, 165, 165, a_p) if pol >= 0 else (110, 231, 183, a_p)
+            short_ph = ph_text if len(ph_text) <= 52 else ph_text[:49] + "..."
+            draw.text((plot_l + 15, fy), f"«{short_ph}»", font=FONT_SMALL, fill=col_t)
+            fy += 36
 
     return img
+
+
+def render_methodology_screen(alpha: float) -> Image.Image:
+    bg = Image.new("RGBA", (W, H), (8, 10, 15, 255))
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer)
+    a = int(255 * alpha)
+
+    draw.text((W // 2, H // 2 - 75), "NLP-модель анализа пресс-релизов (методика Лограна — Макдональда)", font=FONT_METHOD_MAIN, fill=(248, 250, 252, a), anchor="mm")
+    draw.text((W // 2, H // 2 + 15), "Оценивает сентимент текста в двухмерной плоскости:", font=FONT_METHOD_SUB, fill=(148, 163, 184, a), anchor="mm")
+    draw.text((W // 2, H // 2 + 72), "ТЕКУЩЕЕ СОСТОЯНИЕ (Current Stance)   ×   ПРОГНОЗ (Future Outlook)", font=FONT_METHOD_SUB, fill=(96, 165, 250, a), anchor="mm")
+    return Image.alpha_composite(bg, layer)
+
+
 def render_curve_and_candles(
     prev_rel: CbrMeetingRelease,
     cur_rel: CbrMeetingRelease,
@@ -462,8 +489,9 @@ def render_curve_and_candles(
             draw.line((xx, y_10_pix, min(int(x_10), xx + 6), y_10_pix), fill=(250, 204, 21, 235), width=3)
 
         draw.ellipse((x_10 - 9, y_10_pix - 9, x_10 + 9, y_10_pix + 9), fill=(250, 204, 21, 255), outline=(11, 14, 20, 255), width=2)
-        draw.rounded_rectangle((x_10 + 14, y_10_pix - 22, x_10 + 235, y_10_pix + 22), radius=8, fill=(30, 41, 59, 245), outline=(250, 204, 21, 255), width=2)
-        draw.text((x_10 + 26, y_10_pix - 13), f"10Y: {y_10y:.2f}% год.", font=FONT_BADGE_BIG, fill=(254, 240, 138, 255))
+        draw.rounded_rectangle((x_10 - 210, y_10_pix - 56, x_10 - 12, y_10_pix - 12), radius=8, fill=(30, 41, 59, 245), outline=(250, 204, 21, 255), width=2)
+        draw.text((x_10 - 196, y_10_pix - 46), f"10Y: {y_10y:.2f}%", font=FONT_BADGE_BIG, fill=(254, 240, 138, 255))
+
 
     rx1, ry1, rx2, ry2 = 975, 105, W - 75, H - 75
     draw.rounded_rectangle((rx1, ry1, rx2, ry2), radius=16, fill=(17, 23, 36, 255), outline=(51, 65, 85, 255), width=2)
