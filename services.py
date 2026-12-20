@@ -1,8 +1,8 @@
 import asyncio
 import logging
+import time
 from datetime import date
 from decimal import Decimal
-import time
 
 import aiohttp
 import grpc
@@ -22,6 +22,7 @@ from ofz_desk.curve_math import (
 from ofz_desk.models import (
     BondQuoteSnapshot,
     BotConfig,
+    CbrMeetingRelease,
     CurveSnapshot,
     TradeTransaction,
 )
@@ -34,6 +35,25 @@ _STATIC_CACHE: dict = {
     "figi_to_secid": {},
     "secid_to_figi": {},
 }
+
+
+def _calc_macro_curve_shift(t_arr: np.ndarray, horizon_days: int) -> tuple[np.ndarray, float]:
+    """
+    Возвращает вектор ожидаемого сдвига спотовой кривой dS(t) (в долях, не в %)
+    на горизонте horizon_days на основе последнего NLP-индекса риторики ЦБ.
+    """
+    latest_rel = CbrMeetingRelease.objects.order_by("-meeting_date").first()
+    score = float(latest_rel.rhetoric_score) if latest_rel else 0.0
+
+    # Калибровка сдвига на 90 дней на 1.0 балл rhetoric_score:
+    # 10 б.п. параллельный сдвиг + до 15 б.п. поворот (bear/bull steepening)
+    scale_90d = horizon_days / 90.0
+    k_parallel = 0.0010  # 10 б.п. в долях
+    k_steep = 0.0015     # 15 б.п. в долях
+
+    steep_profile = 1.0 - np.exp(-np.maximum(t_arr, 0.0) / 2.5)
+    shift_vec = (k_parallel + k_steep * steep_profile) * score * scale_90d
+    return shift_vec, score
 
 async def _fetch_static_async(settle_date: date) -> dict[str, dict]:
     sem = asyncio.Semaphore(5)
@@ -152,7 +172,9 @@ def run_ofz_step(live_quotes: dict | None = None) -> dict[str, str]:
         mispricing = b["ytm_offer"] - fair_ytm
 
         t_shifted = np.maximum(t_arr - dt_years, 1e-4)
-        rolled_dirty = float(np.sum(cf_arr * np.exp(-ns_zero_rate(t_shifted, params) * t_shifted)))
+        macro_shift_vec, _ = _calc_macro_curve_shift(t_shifted, cfg.horizon_days)
+        expected_future_rates = ns_zero_rate(t_shifted, params) + macro_shift_vec
+        rolled_dirty = float(np.sum(cf_arr * np.exp(-expected_future_rates * t_shifted)))
         rolled_ytm, _, _ = calc_ytm_and_duration(rolled_dirty, b["cashflows"])
 
         d = b["mod_dur"]
