@@ -221,97 +221,87 @@ class CurveAnalyticsView(LoginRequiredMixin, TemplateView):
         return ctx
 
 
+from ofz_desk.rhetoric_nlp import (
+    get_sync_status,
+    recalculate_all_rhetoric,
+    score_and_highlight_release,
+    start_cbr_sync_thread,
+)
+
+class RecalculateRhetoricApiView(LoginRequiredMixin, View):
+    login_url = reverse_lazy("ofz_login")
+
+    def post(self, request):
+        updated = recalculate_all_rhetoric()
+        return JsonResponse({
+            "updated": updated,
+            "meetings": _serialize_db_releases(),
+        })
+
 class CurveHistoryApiView(LoginRequiredMixin, View):
     login_url = reverse_lazy("ofz_login")
 
-    def _get_cached_curve(self, d: date | None) -> dict:
-        if d is not None:
-            # 1. Сначала ищем предвычисленную кривую в таблице CbrMeetingRelease (0 мс)
-            rel_t0 = CbrMeetingRelease.objects.filter(meeting_date=d).first()
-            if rel_t0 and rel_t0.curve_t0_json:
-                return rel_t0.curve_t0_json
+    def _get_cached_curve(self, d: date | None) -> dict | None:
+        if d is None or d > date.today():
+            return None
 
-            rel_t30 = CbrMeetingRelease.objects.filter(meeting_date=d - timedelta(days=30)).first()
-            if rel_t30 and rel_t30.curve_t30_json:
-                return rel_t30.curve_t30_json
+        rel_t0 = CbrMeetingRelease.objects.filter(meeting_date=d).first()
+        if rel_t0 and rel_t0.curve_t0_json:
+            return rel_t0.curve_t0_json
 
-        if d is None or d >= date.today():
-            return fetch_moex_zcyc_on_date(None)
+        rel_t30 = CbrMeetingRelease.objects.filter(meeting_date=d - timedelta(days=30)).first()
+        if rel_t30 and rel_t30.curve_t30_json:
+            return rel_t30.curve_t30_json
 
-        cache_key = f"moex_zcyc_v2_{d.isoformat()}"
+        cache_key = f"moex_zcyc_v3_{d.isoformat()}"
         cached = cache.get(cache_key)
         if cached is not None:
             return cached
 
-        data = fetch_moex_zcyc_on_date(d)
-        cache.set(cache_key, data, timeout=86400 * 30)
-        return data
+        try:
+            data = fetch_moex_zcyc_on_date(d)
+            cache.set(cache_key, data, timeout=86400 * 30)
+            return data
+        except Exception:
+            return None
 
     def get(self, request):
         date_str = request.GET.get("date", "").strip()
-        compare_mode = request.GET.get("compare", "plus_30d")
-        snapshot_id = request.GET.get("snapshot_id", "").strip()
-
         try:
             target_dt = date.fromisoformat(date_str) if date_str else date.today()
         except ValueError:
-            return JsonResponse({"error": "Неверный формат даты (ожидается YYYY-MM-DD)"}, status=400)
+            return JsonResponse({"error": "Неверный формат даты"}, status=400)
 
-        try:
-            main_curve = self._get_cached_curve(target_dt)
-        except Exception as exc:
-            return JsonResponse({"error": str(exc)}, status=404)
+        curve_t0 = self._get_cached_curve(target_dt)
+        if not curve_t0:
+            return JsonResponse({"error": f"Нет данных КБД на {target_dt}"}, status=404)
 
-        compare_curve = None
-        if compare_mode == "prev_day":
-            try:
-                base_dt = date.fromisoformat(main_curve["actual_date"]) - timedelta(days=1)
-                compare_curve = self._get_cached_curve(base_dt)
-            except Exception:
-                compare_curve = None
-        elif compare_mode == "plus_30d":
-            try:
-                future_dt = min(date.fromisoformat(main_curve["actual_date"]) + timedelta(days=30), date.today())
-                compare_curve = self._get_cached_curve(future_dt)
-            except Exception:
-                compare_curve = None
+        actual_dt = date.fromisoformat(curve_t0["actual_date"])
+        # 4 временных среза вокруг заседания:
+        curve_prev = self._get_cached_curve(actual_dt - timedelta(days=1))
+        curve_p30 = self._get_cached_curve(actual_dt + timedelta(days=30))
+        curve_p60 = self._get_cached_curve(actual_dt + timedelta(days=60))
 
-        actual_dt = date.fromisoformat(main_curve["actual_date"])
-        bot_snaps_qs = CurveSnapshot.objects.filter(created_at__date=actual_dt).order_by("created_at")
-        intraday_snapshots = [
-            {
-                "id": s.id,
-                "time": s.created_at.strftime("%H:%M"),
-                "rmse_bps": round(s.rmse_bps, 1),
-            }
-            for s in bot_snaps_qs
-        ]
+        # Подсвеченный текст пресс-релиза для выбранной даты (если это день заседания)
+        rel_obj = CbrMeetingRelease.objects.filter(meeting_date=target_dt).first()
+        highlighted_html = ""
+        if rel_obj and rel_obj.raw_text:
+            highlighted_html = score_and_highlight_release(
+                rel_obj.raw_text, rel_obj.rate_delta_bps
+            ).get("highlighted_html", "")
 
-        bot_custom_curve = None
-        if snapshot_id.isdigit():
-            snap = CurveSnapshot.objects.filter(id=int(snapshot_id)).first()
-            if snap:
-                params = np.array([snap.b0, snap.b1, snap.b2, snap.tau])
-                tenors = np.linspace(0.25, 15.0, 60)
-                spot_vals = ns_zero_rate(tenors, params) * 100.0
-                fwd_vals = [ns_forward_rate(float(t), params) * 100.0 for t in tenors]
-                bot_custom_curve = {
-                    "time": snap.created_at.strftime("%H:%M"),
-                    "tenors": [round(float(t), 2) for t in tenors],
-                    "spot": [round(float(v), 2) for v in spot_vals],
-                    "forward": [round(float(v), 2) for v in fwd_vals],
-                }
-
-        spot_arr = main_curve.get("spot", list())
+        spot_arr = curve_t0.get("spot", list())
         slope_bp = round((spot_arr[-1] - spot_arr[0]) * 100.0, 0) if len(spot_arr) >= 2 else 0
 
         return JsonResponse({
-            "main": main_curve,
-            "compare": compare_curve,
+            "main": curve_t0,
+            "curve_prev": curve_prev,
+            "curve_p30": curve_p30,
+            "curve_p60": curve_p60,
             "slope_10y_3m_bp": slope_bp,
-            "intraday_snapshots": intraday_snapshots,
-            "bot_custom_curve": bot_custom_curve,
+            "highlighted_html": highlighted_html,
         })
+
 
 class SyncCbrReleasesApiView(LoginRequiredMixin, View):
     login_url = reverse_lazy("ofz_login")
@@ -328,15 +318,3 @@ class SyncCbrReleasesApiView(LoginRequiredMixin, View):
         status = get_sync_status()
         status["started"] = started
         return JsonResponse(status)
-
-class RecalculateRhetoricApiView(LoginRequiredMixin, View):
-    login_url = reverse_lazy("ofz_login")
-
-    def post(self, request):
-        target_metric = request.POST.get("target", "d_fwd_3y").strip()
-        reg_stats = fit_empirical_rhetoric_weights(alpha=0.15, target_metric=target_metric)
-        return JsonResponse({
-            "regression_stats": reg_stats,
-            "meetings": _serialize_db_releases(),
-        })
-

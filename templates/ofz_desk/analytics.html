@@ -194,6 +194,40 @@
             animation: spin 0.9s linear infinite;
             display: inline-block;
         }
+        .release-reader {
+            margin-top: 18px;
+            max-height: 420px;
+            overflow-y: auto;
+            padding: 16px 20px;
+            background: #0d111a;
+            border-radius: 8px;
+            font-size: 14px;
+            line-height: 1.65;
+            color: #cbd5e1;
+        }
+        .release-reader p { margin: 0 0 12px 0; }
+        mark.hl-hawk-bg {
+            background: rgba(239, 68, 68, 0.18);
+            color: #fee2e2;
+            padding: 2px 4px;
+            border-radius: 4px;
+        }
+        mark.hl-dove-bg {
+            background: rgba(16, 185, 129, 0.18);
+            color: #d1fae5;
+            padding: 2px 4px;
+            border-radius: 4px;
+        }
+        .hl-tag {
+            font-size: 11px;
+            font-weight: 700;
+            padding: 1px 6px;
+            border-radius: 4px;
+            margin-left: 4px;
+            white-space: nowrap;
+        }
+        .hl-hawk { background: #ef4444; color: #fff; }
+        .hl-dove { background: #10b981; color: #064e3b; }
     </style>
 </head>
 <body>
@@ -346,6 +380,15 @@
                          <label style="cursor: pointer; display: inline-flex; align-items: center; gap: 5px;">
                              <input type="checkbox" v-model="lockYAxis"> Фикс. шкала Y (11–22%)
                          </label>
+                        <label style="cursor: pointer; display: inline-flex; align-items: center; gap: 4px; color: #94a3b8;">
+                            <input type="checkbox" v-model="showPrev"> До (T−1)
+                        </label>
+                        <label style="cursor: pointer; display: inline-flex; align-items: center; gap: 4px; color: #c084fc;">
+                            <input type="checkbox" v-model="showP30"> +30 дн.
+                        </label>
+                        <label style="cursor: pointer; display: inline-flex; align-items: center; gap: 4px; color: #f472b6;">
+                            <input type="checkbox" v-model="showP60"> +60 дн.
+                        </label>
                          <button type="button" class="btn" @click="downloadSlidePng" style="color: #10b981; border-color: rgba(16, 185, 129, 0.45);">
                              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                              Скачать слайд PNG
@@ -439,7 +482,36 @@
                         stroke="#3b82f6"
                         stroke-width="3"
                     />
-    
+                        <!-- Кривая ДО заседания (T - 1 день) -->
+                    <path
+                        v-if="showPrev && curvePrev"
+                        :d="buildPath(curvePrev.tenors, curvePrev.spot)"
+                        fill="none"
+                        stroke="#94a3b8"
+                        stroke-width="2"
+                        stroke-dasharray="4,4"
+                    />
+
+                    <!-- Кривая через +30 дней -->
+                    <path
+                        v-if="showP30 && curveP30"
+                        :d="buildPath(curveP30.tenors, curveP30.spot)"
+                        fill="none"
+                        stroke="#c084fc"
+                        stroke-width="2"
+                        stroke-dasharray="6,4"
+                    />
+
+                    <!-- Кривая через +60 дней -->
+                    <path
+                        v-if="showP60 && curveP60"
+                        :d="buildPath(curveP60.tenors, curveP60.spot)"
+                        fill="none"
+                        stroke="#f472b6"
+                        stroke-width="2"
+                        stroke-dasharray="2,4"
+                    />
+
                     <!-- Точки реальных выпусков ОФЗ-ПД -->
                     <g v-if="activeCurve && showBonds && mainCurve?.bonds">
                         <circle
@@ -494,29 +566,20 @@
                     </button>
                 </div>
 
-                <div v-if="activeMeeting" class="quote-box">
-                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-                        <strong>
-                            TF-IDF разбор релиза ([[ activeMeeting.date ]] · [[ activeMeeting.tag ]]):
-                            <span style="color: var(--amber);">[[ activeMeeting.score > 0 ? '+' + activeMeeting.score : activeMeeting.score ]]</span>
-                        </strong>
-                        <a v-if="activeMeeting.source_url" :href="activeMeeting.source_url" target="_blank" style="color: var(--accent); font-size: 12px; text-decoration: none;">
-                            Оригинал на cbr.ru ↗
+                <div class="card" v-if="activeMeeting" style="margin-top: 18px;">
+                    <div class="card-title">
+                        <span>
+                            Полный пресс-релиз Банка России от [[ activeMeeting.date ]] —
+                            Скоринг: <strong style="color: var(--amber);">[[ activeMeeting.score > 0 ? '+' + activeMeeting.score : activeMeeting.score ]]</strong> ([[ activeMeeting.tag ]])
+                        </span>
+                        <a v-if="activeMeeting.source_url" :href="activeMeeting.source_url" target="_blank" style="color: var(--accent); text-decoration: none;">
+                            Источник cbr.ru ↗
                         </a>
                     </div>
-
-                    <div v-if="activeMeeting.signals && activeMeeting.signals.length > 0">
-                        <div v-for="(sig, sIdx) in activeMeeting.signals" :key="sIdx" style="margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(148, 163, 184, 0.12);">
-                            <span class="badge" :class="sig.weight > 0 ? 'badge-hawk' : (sig.weight < 0 ? 'badge-dove' : 'badge-neut')" style="margin-right: 6px;">
-                                [[ sig.weight > 0 ? '+' + sig.weight : sig.weight ]] · [[ sig.section ]]
-                            </span>
-                            <span>«[[ sig.sentence ]]»</span>
-                        </div>
-                    </div>
-                    <div v-else style="color: var(--muted); font-size: 12px;">
-                        Нажмите «⚡ Пересчитать NLP-индекс» в шапке, чтобы обучить TF-IDF и выделить ключевые фразы этого релиза.
-                    </div>
+                    <div v-if="highlightedHtml" class="release-reader" v-html="highlightedHtml"></div>
+                    <div v-else style="color: var(--muted); font-size: 13px;">Текст релиза для этой даты еще не загружен.</div>
                 </div>
+
 
             </div>
 
@@ -631,6 +694,13 @@
                     syncPollId: null,
                     regressionStats: null,
                     recalculating: false,
+                    curvePrev: null,
+                    curveP30: null,
+                    curveP60: null,
+                    showPrev: true,
+                    showP30: true,
+                    showP60: false,
+                    highlightedHtml: "",
                 };
             },
             computed: {
@@ -796,8 +866,11 @@
                         });
                         const data = resp.data;
                         this.mainCurve = data.main;
-                        this.compareCurve = data.compare;
+                        this.curvePrev = data.curve_prev;
+                        this.curveP30 = data.curve_p30;
+                        this.curveP60 = data.curve_p60;
                         this.slopeBp = data.slope_10y_3m_bp;
+                        this.highlightedHtml = data.highlighted_html || "";
                         this.intradaySnapshots = data.intraday_snapshots || new Array();
                         this.botCustomCurve = data.bot_custom_curve;
                     } catch (err) {
