@@ -304,6 +304,20 @@
                 <div style="font-size: 12px; color: var(--muted); margin-top: 8px;">
                     Кликните по любой точке фазовой петли, чтобы увидеть соответствующую форму кривой ОФЗ.
                 </div>
+
+                <div v-if="regressionStats && !regressionStats.error" style="margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(148, 163, 184, 0.15); font-size: 12px;">
+                    <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
+                        <strong style="color: var(--text);">TF-IDF + Ridge (N=[[ regressionStats.samples ]], слов=[[ regressionStats.vocab_size ]])</strong>
+                        <span style="color: var(--amber); font-weight: 600;">R² = [[ regressionStats.r2 ]] (цель: Δf(3Y))</span>
+                    </div>
+                    <div v-for="(item, rIdx) in regressionStats.top_phrases" :key="rIdx" style="display: flex; justify-content: space-between; padding: 3px 0; color: var(--muted);">
+                        <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 75%;">«[[ item.pattern ]]» (×[[ item.hits ]])</span>
+                        <span :style="{ color: item.impact_bp > 0 ? '#fca5a5' : '#6ee7b7', fontWeight: '600' }">
+                            [[ item.impact_bp > 0 ? '+' + item.impact_bp : item.impact_bp ]] б.п.
+                        </span>
+                    </div>
+                </div>
+
             </div>
             <!-- ПРАВОЕ ОКНО: ВАША ТЕКУЩАЯ КАРТОЧКА С КРИВОЙ S(t) И f(t) -->
             <div class="card">
@@ -470,7 +484,7 @@
                 <div v-if="activeMeeting" class="quote-box">
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
                         <strong>
-                            NLP-разбор релиза ([[ activeMeeting.date ]] · [[ activeMeeting.tag ]]):
+                            TF-IDF разбор релиза ([[ activeMeeting.date ]] · [[ activeMeeting.tag ]]):
                             <span style="color: var(--amber);">[[ activeMeeting.score > 0 ? '+' + activeMeeting.score : activeMeeting.score ]]</span>
                         </strong>
                         <a v-if="activeMeeting.source_url" :href="activeMeeting.source_url" target="_blank" style="color: var(--accent); font-size: 12px; text-decoration: none;">
@@ -487,7 +501,7 @@
                         </div>
                     </div>
                     <div v-else style="color: var(--muted); font-size: 12px;">
-                        В тексте релиза не найдено выраженных триггеров из словаря (оценка сформирована только по шагу ключевой ставки: [[ activeMeeting.decision ]]).
+                        Нажмите «⚡ Пересчитать NLP-индекс» в шапке, чтобы обучить TF-IDF и выделить ключевые фразы этого релиза.
                     </div>
                 </div>
 
@@ -599,10 +613,11 @@
                     pPadR: 20,
                     pPadT: 24,
                     pPadB: 28,
-                    phaseXTicks: new Array(-4, -2, 0, 2, 4, 6),
+                    phaseXTicks: new Array(-3, -2, -1, 0, 1, 2, 3),
                     phaseYTicks: new Array(8, 10, 12, 14, 16, 18, 20, 22),
                     syncState: { running: false, progress: 0, total: 0, current_date: "" },
                     syncPollId: null,
+                    regressionStats: null,
                 };
             },
             computed: {
@@ -861,9 +876,9 @@
                 },
                 phaseX(score) {
                     const w = this.phaseW - this.pPadL - this.pPadR;
-                    const clamped = Math.max(-5.5, Math.min(8.0, score));
-                    return this.pPadL + ((clamped + 5.5) / 13.5) * w;
-                },  
+                    const clamped = Math.max(-3.5, Math.min(3.5, score));
+                    return this.pPadL + ((clamped + 3.5) / 7.0) * w;
+                },
                 phaseY(rate) {
                     const h = this.phaseH - this.pPadT - this.pPadB;
                     const clamped = Math.max(7.0, Math.min(22.0, rate));

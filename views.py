@@ -334,7 +334,7 @@ class RecalculateRhetoricApiView(LoginRequiredMixin, View):
 
     def post(self, request):
         target_metric = request.POST.get("target", "d_fwd_3y").strip()
-        reg_stats = fit_empirical_rhetoric_weights(alpha=3.0, target_metric=target_metric)
+        reg_stats = fit_empirical_rhetoric_weights(alpha=0.15, target_metric=target_metric)
         return JsonResponse({
             "regression_stats": reg_stats,
             "meetings": _serialize_db_releases(),

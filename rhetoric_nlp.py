@@ -458,9 +458,9 @@ def _extract_top_signals(
     top_idx = np.argsort(np.abs(contrib))[::-1][:4]
     sentences = re.split(r"(?<=[.!?])\s+", re.sub(r"\s+", " ", clean_body))
 
-    signals = list()
+    signals = []
     for j in top_idx:
-        if abs(contrib[j]) < 1.0:
+        if abs(contrib[j]) < 0.15:
             continue
         phrase_readable = global_pretty.get(vocab[j], vocab[j])
         stem_words = vocab[j].split()
@@ -479,7 +479,7 @@ def _extract_top_signals(
     return signals
 
 
-def fit_empirical_rhetoric_weights(alpha: float = 3.0, target_metric: str = "d_fwd_3y") -> dict:
+def fit_empirical_rhetoric_weights(alpha: float = 0.15, target_metric: str = "d_fwd_3y") -> dict:
     """
     Обучает TF-IDF + Ridge-регрессию на исторических релизах с известной реакцией рынка (T0 -> T0+30d)
     и применяет обученную модель как к истории (через Leave-One-Out), так и для прогнозного
@@ -549,7 +549,7 @@ def fit_empirical_rhetoric_weights(alpha: float = 3.0, target_metric: str = "d_f
     reg_matrix = alpha * np.eye(n_features, dtype=np.float64)
     weights_bp = np.linalg.solve(X.T @ X + reg_matrix, X.T @ Y_centered)
 
-    scale_factor = 50.0
+    scale_factor = 15.0
 
     # 1. Out-of-sample (LOOCV) скоринг для исторических заседаний
     for i, rel in enumerate(train_releases):
