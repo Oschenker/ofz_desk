@@ -2,43 +2,26 @@ import datetime as dt
 import json
 import math
 import os
-import re
 import shutil
 import subprocess
-import sys
 import tempfile
-import textwrap
 from pathlib import Path
 
-import django
 import numpy as np
-import requests
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
-
-from ofz_desk.curve_math import fetch_iss_block
-
-BASE_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(BASE_DIR))
-os.environ.setdefault("DJANGO_SETTINGS_MODULE", "myproject.settings")
-django.setup()
-
+from PIL import Image, ImageDraw, ImageFont
 from django.conf import settings
 
+from ofz_desk.curve_math import fetch_iss_block
 from ofz_desk.models import CbrMeetingRelease
-from ofz_desk.rhetoric_nlp import _classify_sentence_cbr, _extract_clean_body
 
 W, H = 1920, 1080
 FPS = 30
 
-# Ключевые поворотные заседания, на которых включается эффект чтения текста и голограммы
-KEY_DATES = {
-    "2023-08-15",
-    "2024-07-26",
+STORY_DATES = [
     "2024-10-25",
     "2025-06-06",
-    "2026-06-19",
     "2026-12-18",
-}
+]
 
 def load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
     candidates = (
@@ -52,21 +35,29 @@ def load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
             return ImageFont.truetype(path, size=size)
     return ImageFont.load_default()
 
-FONT_TITLE = load_font(34, bold=True)
+FONT_CBR_LOGO = load_font(26, bold=True)
+FONT_CBR_CRUMB = load_font(18, bold=False)
+FONT_CBR_H1 = load_font(54, bold=True)
+FONT_CBR_HUGE = load_font(300, bold=True)
+FONT_CBR_FOOTER = load_font(22, bold=False)
+
+FONT_SPEECH = load_font(34, bold=True)
+FONT_METHOD_MAIN = load_font(44, bold=True)
+FONT_METHOD_SUB = load_font(30, bold=False)
+
+FONT_TITLE = load_font(30, bold=True)
 FONT_SUB = load_font(22, bold=False)
-FONT_TEXT = load_font(30, bold=False)
-FONT_TEXT_BOLD = load_font(30, bold=True)
-FONT_AXIS = load_font(18, bold=True)
-FONT_SMALL = load_font(16, bold=False)
-FONT_FINAL = load_font(54, bold=True)
+FONT_AXIS_BIG = load_font(22, bold=True)
+FONT_BADGE_BIG = load_font(24, bold=True)
+FONT_SMALL = load_font(18, bold=False)
+FONT_FINAL = load_font(56, bold=True)
 
 def smoothstep(t: float) -> float:
     t = max(0.0, min(1.0, t))
     return t * t * (3.0 - 2.0 * t)
 
-
-def fetch_rgbi_series(date_from: dt.date, date_to: dt.date) -> dict[str, float]:
-    cache_file = Path(settings.BASE_DIR) / "media" / "rgbi_cache.json"
+def fetch_rgbi_candles(date_from: dt.date, date_to: dt.date) -> list[dict]:
+    cache_file = Path(settings.BASE_DIR) / "media" / "rgbi_ohlc_full_cache.json"
     if cache_file.exists():
         try:
             cached = json.loads(cache_file.read_text(encoding="utf-8"))
@@ -80,434 +71,557 @@ def fetch_rgbi_series(date_from: dt.date, date_to: dt.date) -> dict[str, float]:
             endpoint_path="history/engines/stock/markets/index/securities/RGBI.json",
             block_name="history",
             params={
-                "from": (date_from - dt.timedelta(days=10)).isoformat(),
-                "till": (date_to + dt.timedelta(days=5)).isoformat(),
+                "from": date_from.isoformat(),
+                "till": date_to.isoformat(),
             },
             paginate=True,
         )
-        if rows and "tradedate" in cols and "close" in cols:
-            i_d, i_c = cols.index("tradedate"), cols.index("close")
-            series = {str(r[i_d]): float(r[i_c]) for r in rows if r[i_c] is not None}
-            if series:
+        if rows and all(k in cols for k in ("tradedate", "open", "high", "low", "close")):
+            i_d, i_o, i_h, i_l, i_c = (
+                cols.index("tradedate"),
+                cols.index("open"),
+                cols.index("high"),
+                cols.index("low"),
+                cols.index("close"),
+            )
+            candles = list()
+            for r in rows:
+                if r[i_c] is None:
+                    continue
+                c_val = float(r[i_c])
+                o_val = float(r[i_o]) if r[i_o] is not None else c_val
+                h_val = float(r[i_h]) if r[i_h] is not None else max(o_val, c_val)
+                l_val = float(r[i_l]) if r[i_l] is not None else min(o_val, c_val)
+                candles.append({
+                    "date": str(r[i_d]),
+                    "open": o_val,
+                    "high": h_val,
+                    "low": l_val,
+                    "close": c_val,
+                })
+            if candles:
                 cache_file.parent.mkdir(parents=True, exist_ok=True)
-                cache_file.write_text(json.dumps(series), encoding="utf-8")
-                return series
-    except Exception as exc:
-        print(f"ISS MOEX недоступен ({exc}), используем расчетный индекс длинных ОФЗ из кривых БД...")
+                cache_file.write_text(json.dumps(candles), encoding="utf-8")
+                return candles
+    except Exception:
+        pass
+    return list()
 
-    return dict()
+def build_fallback_candles(releases: list[CbrMeetingRelease]) -> list[dict]:
+    candles = list()
+    prev_p = 122.0
+    for r in releases:
+        spot = (r.curve_t0_json or dict()).get("spot", list())
+        y_7y = float(spot[min(27, len(spot) - 1)]) / 100.0 if spot else 0.15
+        pv = sum((0.095 / 2.0) * math.exp(-y_7y * (k * 0.5)) for k in range(1, 17)) + math.exp(-y_7y * 8.0)
+        close_p = round(pv * 100.0, 2)
+        candles.append({
+            "date": r.meeting_date.isoformat(),
+            "open": prev_p,
+            "high": max(prev_p, close_p) + 0.5,
+            "low": min(prev_p, close_p) - 0.5,
+            "close": close_p,
+        })
+        prev_p = close_p
+    return candles
 
-def calc_synthetic_long_ofz_price(c0: dict) -> float:
-    """Считает цену эталонной 8-летней ОФЗ с купоном 9.5% по кривой КБД из БД (аналог RGBI)."""
-    spot = c0.get("spot", list())
-    if not spot:
-        return 100.0
-    # Берем доходность на горизонте ~7 лет (28-й узел из 60 на сетке 0.25..15)
-    y_7y = float(spot[min(27, len(spot) - 1)]) / 100.0
-    coupon = 0.095
-    pv = sum((coupon / 2.0) * math.exp(-y_7y * (k * 0.5)) for k in range(1, 17))
-    pv += math.exp(-y_7y * 8.0)
-    return round(pv * 100.0, 2)
+def format_russian_date(d_obj: dt.date) -> str:
+    months = (
+        "", "января", "февраля", "марта", "апреля", "мая", "июня",
+        "июля", "августа", "сентября", "октября", "ноября", "декабря",
+    )
+    return f"{d_obj.day} {months[d_obj.month]} {d_obj.year} года"
 
-
-
-def get_nearest_rgbi(rgbi_map: dict[str, float], target_date: dt.date) -> float:
-    for back in range(10):
-        d_str = (target_date - dt.timedelta(days=back)).isoformat()
-        if d_str in rgbi_map:
-            return rgbi_map[d_str]
-    return 115.0
-
-def prepare_word_tokens(raw_text: str) -> list[dict]:
-    """
-    Разбивает ключевые абзацы релиза на слова с разметкой полярности:
-    0 = обычный текст, +1 = ястребиная фраза (красная вспышка), -1 = голубиная (зеленая вспышка).
-    """
-    clean = _extract_clean_body(raw_text)
-    paragraphs = [p.strip() for p in clean.split("\n") if len(p.strip()) > 25]
-    # Берем первые 3–4 самых содержательных абзаца, чтобы они красиво заполняли экран
-    selected_text = " ".join(paragraphs[:4])
-    sentences = re.split(r"(?<=[.!?])\s+", selected_text)
-
-    tokens = list()
-    for sent in sentences:
-        s_clean = sent.strip()
-        if len(s_clean) < 12:
-            continue
-        pol, markers = _classify_sentence_cbr(s_clean.lower())
-        words = s_clean.split()
-        for w in words:
-            w_low = re.sub(r"[^а-яё]", "", w.lower())
-            is_hot = False
-            if pol != 0 and markers:
-                for m in markers:
-                    m_stem = m.split()[-1][:5]
-                    if m_stem and m_stem in w_low:
-                        is_hot = True
-                        break
-            tokens.append({
-                "word": w,
-                "polarity": pol if is_hot else (pol if len(words) <= 14 else 0),
-                "is_marker": is_hot,
-            })
-        if len(tokens) >= 95:
+def extract_release_phrases(rel: CbrMeetingRelease) -> list[tuple[str, int]]:
+    phrases = list()
+    for sig in (rel.matched_signals or list()):
+        s = sig.get("sentence", "").strip()
+        if s and len(s) <= 135:
+            pol = 1 if sig.get("polarity") == "hawkish" else -1
+            if not any(s == existing[0] for existing in phrases):
+                phrases.append((s, pol))
+        if len(phrases) >= 3:
             break
-    return tokens
+    if not phrases:
+        phrases.append(("Банк России принял решение по ключевой ставке.", 1 if rel.rate_delta_bps >= 0 else -1))
+    return phrases
 
-def render_text_layer(tokens: list[dict], read_progress: float) -> Image.Image:
-    """
-    Рисует слой текста релиза на весь экран:
-    непрочитанные буквы серые, прочитанные становятся светлыми,
-    а маркерные слова вспыхивают красным или зеленым с эффектом свечения.
-    """
-    layer = Image.new("RGBA", (W, H), (11, 14, 20, 255))
-    glow_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(layer)
-    glow_draw = ImageDraw.Draw(glow_layer)
+def render_cbr_release_banner(rel: CbrMeetingRelease) -> Image.Image:
+    arr = np.zeros((H, W, 4), dtype=np.uint8)
+    y_grad = np.linspace(42, 74, H)[:, None]
+    x_grad = np.linspace(0, 28, W)[None, :]
+    g_val = np.clip(y_grad + x_grad, 38, 108).astype(np.uint8)
+    arr[:, :, 0] = g_val
+    arr[:, :, 1] = np.clip(g_val + 3, 40, 112).astype(np.uint8)
+    arr[:, :, 2] = np.clip(g_val + 8, 45, 118).astype(np.uint8)
+    arr[:, :, 3] = 255
+    bg = Image.fromarray(arr, mode="RGBA")
 
-    if not tokens:
-        return layer
+    draw = ImageDraw.Draw(bg)
+    draw.ellipse((85, 42, 133, 90), outline=(255, 255, 255, 255), width=3)
+    draw.text((150, 52), "Банк России", font=FONT_CBR_LOGO, fill=(255, 255, 255, 255))
+    draw.line((85, 115, W - 85, 115), fill=(255, 255, 255, 65), width=1)
+    draw.text((85, 155), "⌂  ·  Новости", font=FONT_CBR_CRUMB, fill=(203, 213, 225, 255))
 
-    total_words = len(tokens)
-    cursor_pos = read_progress * (total_words + 4)
+    kr_str = f"{float(rel.key_rate):.2f}".replace(".", ",")
+    draw.text((W - 85, H - 155), kr_str, font=FONT_CBR_HUGE, fill=(255, 255, 255, 195), anchor="rd")
 
-    margin_x = 110
-    max_x = W - 110
-    cur_x = margin_x
-    cur_y = 145
-    line_height = 52
+    delta = int(rel.rate_delta_bps)
+    if delta > 0:
+        title_lines = (
+            "Банк России принял решение повысить",
+            f"ключевую ставку на {delta} б.п.,",
+            f"до {kr_str}% годовых",
+        )
+    elif delta < 0:
+        title_lines = (
+            "Банк России принял решение снизить",
+            f"ключевую ставку на {abs(delta)} б.п.,",
+            f"до {kr_str}% годовых",
+        )
+    else:
+        title_lines = (
+            "Банк России принял решение сохранить",
+            f"ключевую ставку на уровне {kr_str}%",
+            "годовых",
+        )
 
-    for idx, tok in enumerate(tokens):
-        w_text = tok["word"]
-        pol = tok["polarity"]
-        font = FONT_TEXT_BOLD if (tok["is_marker"] and idx <= cursor_pos) else FONT_TEXT
-        bbox = draw.textbbox((0, 0), w_text + " ", font=font)
-        word_w = bbox[2] - bbox[0]
+    ty = 235
+    for line in title_lines:
+        draw.text((85, ty), line, font=FONT_CBR_H1, fill=(255, 255, 255, 255))
+        ty += 76
 
-        if cur_x + word_w > max_x:
-            cur_x = margin_x
-            cur_y += line_height
-            if cur_y > H - 90:
+    draw.line((85, H - 130, W - 85, H - 130), fill=(255, 255, 255, 65), width=1)
+    draw.text((85, H - 98), format_russian_date(rel.meeting_date), font=FONT_CBR_FOOTER, fill=(241, 245, 249, 255))
+    draw.text((540, H - 98), "Пресс-релиз", font=FONT_CBR_FOOTER, fill=(241, 245, 249, 255))
+    return bg
+
+def _extract_mp4_frames(d_str: str, num_frames: int, work_dir: Path) -> list[Path]:
+    base_dir = Path(settings.BASE_DIR)
+    clips_dirs = (
+        base_dir / "ofz_desk" / "static" / "ofz_desk" / "clips",
+        base_dir / "staticfiles" / "ofz_desk" / "clips",
+        base_dir / "media" / "clips",
+    )
+    mp4_names = (f"nabiullina_{d_str}.mp4", f"{d_str}.mp4", "nabiullina.mp4")
+
+    found_mp4: Path | None = None
+    for folder in clips_dirs:
+        for fname in mp4_names:
+            cand = folder / fname
+            if cand.exists():
+                found_mp4 = cand
+                break
+        if found_mp4 is not None:
+            break
+
+    if found_mp4 is None:
+        return list()
+
+    clip_tmp = work_dir / f"clip_{d_str}"
+    clip_tmp.mkdir(parents=True, exist_ok=True)
+    vf_filter = f"fps={FPS},scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H}"
+    cmd = (
+        "ffmpeg", "-y",
+        "-stream_loop", "-1",
+        "-i", str(found_mp4),
+        "-vf", vf_filter,
+        "-frames:v", str(num_frames),
+        str(clip_tmp / "c_%04d.png"),
+    )
+    try:
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return sorted(clip_tmp.glob("c_*.png"))
+    except Exception:
+        return list()
+
+def render_conference_with_phrases(
+    rel: CbrMeetingRelease,
+    phrases: list[tuple[str, int]],
+    progress: float,
+    bg_frame_path: Path | None = None,
+) -> Image.Image:
+    d_str = rel.meeting_date.isoformat()
+    bg: Image.Image | None = None
+
+    if bg_frame_path is not None and bg_frame_path.exists():
+        bg = Image.open(bg_frame_path).convert("RGBA")
+    else:
+        base_dir = Path(settings.BASE_DIR)
+        for folder in (
+            base_dir / "ofz_desk" / "static" / "ofz_desk" / "clips",
+            base_dir / "staticfiles" / "ofz_desk" / "clips",
+            base_dir / "media" / "clips",
+        ):
+            for fname in (f"nabiullina_{d_str}.jpg", f"{d_str}.jpg", "nabiullina.jpg"):
+                p = folder / fname
+                if p.exists():
+                    bg = Image.open(p).convert("RGBA").resize((W, H))
+                    break
+            if bg is not None:
                 break
 
-        # Степень «прочитанности» текущего слова (0.0 -> 1.0)
-        dist = cursor_pos - idx
-        if dist <= 0:
-            # Еще не прочитано: приглушенный серый
-            color = (58, 70, 92, 230)
+    if bg is None:
+        bg = Image.new("RGBA", (W, H), (18, 24, 38, 255))
+        b_draw = ImageDraw.Draw(bg)
+        b_draw.text((W // 2, 160), "ПРЕСС-КОНФЕРЕНЦИЯ БАНКА РОССИИ", font=FONT_SUB, fill=(148, 163, 184, 180), anchor="mm")
+
+    dim = Image.new("RGBA", (W, H), (8, 11, 18, 115))
+    composed = Image.alpha_composite(bg, dim)
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer)
+
+    draw.rounded_rectangle((75, 50, 660, 98), radius=8, fill=(30, 58, 138, 225))
+    draw.text((95, 62), f"ПРЕСС-КОНФЕРЕНЦИЯ ЦБ РФ · {d_str}", font=FONT_SMALL, fill=(219, 234, 254, 255))
+
+    slots = ((100, 260), (W - 100, 470), (100, 680))
+    for idx in range(min(len(phrases), 3)):
+        ph_text, pol = phrases[idx]
+        local_t = max(0.0, min(1.0, (progress - idx * 0.25) / 0.22))
+        if local_t <= 0.01:
+            continue
+
+        a_box = int(235 * smoothstep(local_t))
+        a_txt = int(255 * smoothstep(local_t))
+        border_rgb = (239, 68, 68) if pol >= 0 else (16, 185, 129)
+        bg_rgb = (45, 14, 20) if pol >= 0 else (10, 42, 32)
+
+        bbox = draw.textbbox((0, 0), f"«{ph_text}»", font=FONT_SPEECH)
+        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+        px, py = slots[idx]
+        if idx == 1:
+            bx2 = px
+            bx1 = max(80, px - tw - 54)
         else:
-            flash = min(1.0, dist / 2.0)
-            if pol == 1:
-                # Ястребиная вспышка: ярко-красный
-                color = (255, 78, 78, 255)
-                if dist < 8.0:
-                    glow_alpha = int(150 * (1.0 - dist / 8.0))
-                    glow_draw.rectangle(
-                        [cur_x - 4, cur_y - 2, cur_x + word_w - 4, cur_y + 38],
-                        fill=(239, 68, 68, glow_alpha),
-                    )
-            elif pol == -1:
-                # Голубиная вспышка: изумрудный
-                color = (34, 211, 153, 255)
-                if dist < 8.0:
-                    glow_alpha = int(150 * (1.0 - dist / 8.0))
-                    glow_draw.rectangle(
-                        [cur_x - 4, cur_y - 2, cur_x + word_w - 4, cur_y + 38],
-                        fill=(16, 185, 129, glow_alpha),
-                    )
-            else:
-                # Обычный прочитанный текст: светло-серебристый
-                c_val = int(70 + 155 * flash)
-                color = (c_val, c_val + 10, c_val + 22, 245)
+            bx1 = px
+            bx2 = min(W - 80, px + tw + 54)
+        by1, by2 = py, py + th + 40
 
-        draw.text((cur_x, cur_y), w_text, font=font, fill=color)
-        cur_x += word_w
+        draw.rounded_rectangle((bx1, by1, bx2, by2), radius=14, fill=(*bg_rgb, a_box), outline=(*border_rgb, a_txt), width=3)
+        draw.text((bx1 + 27, by1 + 17), f"«{ph_text}»", font=FONT_SPEECH, fill=(255, 255, 255, a_txt))
 
-    glow_blurred = glow_layer.filter(ImageFilter.GaussianBlur(radius=14))
-    return Image.alpha_composite(glow_blurred, layer)
+    return Image.alpha_composite(composed, layer)
 
-def render_hologram_charts(
-    st: dict,
-    nodes: list[dict],
+def render_methodology_screen(alpha: float) -> Image.Image:
+    bg = Image.new("RGBA", (W, H), (8, 10, 15, 255))
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer)
+    a = int(255 * alpha)
+
+    draw.text((W // 2, H // 2 - 75), "NLP-модель анализа пресс-релизов (методика Лограна — Макдональда)", font=FONT_METHOD_MAIN, fill=(248, 250, 252, a), anchor="mm")
+    draw.text((W // 2, H // 2 + 15), "Оценивает сентимент текста в двухмерной плоскости:", font=FONT_METHOD_SUB, fill=(148, 163, 184, a), anchor="mm")
+    draw.text((W // 2, H // 2 + 72), "ТЕКУЩЕЕ СОСТОЯНИЕ (Current Stance)   ×   ПРОГНОЗ (Future Outlook)", font=FONT_METHOD_SUB, fill=(96, 165, 250, a), anchor="mm")
+    return Image.alpha_composite(bg, layer)
+
+def render_phase_fullscreen(
+    all_nodes: list[dict],
+    prev_idx: int,
+    target_idx: int,
+    step_u: float,
     bounds: dict,
-    holo_alpha: float,
+    phrases: list[tuple[str, int]],
+    phrase_alpha: float,
 ) -> Image.Image:
-    """
-    Рисует полупрозрачный слой (голограмму) поверх текста:
-    слева — фазовая плоскость (Текущая оценка Y vs Прогноз X),
-    справа сверху — кривая ОФЗ S(t) и f(t), справа снизу — индекс RGBI.
-    """
-    overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    if holo_alpha <= 0.02:
-        return overlay
+    img = Image.new("RGBA", (W, H), (11, 14, 20, 255))
+    draw = ImageDraw.Draw(img)
 
-    draw = ImageDraw.Draw(overlay)
-    a_panel = int(210 * holo_alpha)
-    a_line = int(245 * holo_alpha)
-    a_grid = int(55 * holo_alpha)
+    draw.text((90, 36), "ФАЗОВАЯ ПЛОСКОСТЬ РИТОРИКИ ЦБ (Модель Лограна — Макдональда)", font=FONT_TITLE, fill=(248, 250, 252, 255))
+    draw.text((W - 90, 42), "Ось X: Прогноз   ·   Ось Y: Текущее состояние", font=FONT_SUB, fill=(148, 163, 184, 255), anchor="ra")
 
-    # --- 1. ЛЕВАЯ ПАНЕЛЬ: ФАЗОВАЯ ПЛОСКОСТЬ ---
-    px1, py1, px2, py2 = 75, 115, 910, 990
-    draw.rounded_rectangle([px1, py1, px2, py2], radius=14, fill=(13, 18, 28, a_panel), outline=(59, 130, 246, int(120 * holo_alpha)), width=2)
+    px1, py1, px2, py2 = 110, 105, W - 110, H - 80
+    draw.rounded_rectangle((px1, py1, px2, py2), radius=16, fill=(17, 23, 36, 255), outline=(51, 65, 85, 255), width=2)
 
-    x_min, x_max = bounds["x_min"], bounds["x_max"]
-    y_min, y_max = bounds["y_min"], bounds["y_max"]
+    x_min, x_max = bounds.get("x_min", -0.25), bounds.get("x_max", 0.45)
+    y_min, y_max = bounds.get("y_min", -0.25), bounds.get("y_max", 0.35)
+    plot_l, plot_r = px1 + 95, px2 - 95
+    plot_t, plot_b = py1 + 75, py2 - 75
 
     def map_px(vx: float) -> float:
-        return px1 + 65 + ((vx - x_min) / max(x_max - x_min, 0.1)) * (px2 - px1 - 110)
+        return plot_l + ((vx - x_min) / max(x_max - x_min, 0.1)) * (plot_r - plot_l)
 
     def map_py(vy: float) -> float:
-        return py2 - 65 - ((vy - y_min) / max(y_max - y_min, 0.1)) * (py2 - py1 - 125)
+        return plot_b - ((vy - y_min) / max(y_max - y_min, 0.1)) * (plot_b - plot_t)
 
     x0_pix, y0_pix = map_px(0.0), map_py(0.0)
 
-    # Красное свечение ястребиного квадранта (верх-право)
-    hawk_heat = max(0.0, min(1.0, (st["x"] / max(x_max, 0.2)) * 0.6 + (st["y"] / max(y_max, 0.2)) * 0.4))
-    draw.rectangle(
-        [x0_pix, py1 + 55, px2 - 45, y0_pix],
-        fill=(239, 68, 68, int((20 + 85 * hawk_heat) * holo_alpha)),
-    )
-    draw.rectangle(
-        [px1 + 65, y0_pix, x0_pix, py2 - 65],
-        fill=(16, 185, 129, int(28 * holo_alpha)),
-    )
+    n0 = all_nodes[prev_idx]
+    n1 = all_nodes[target_idx]
+    cur_x = n0.get("x", 0.0) + (n1.get("x", 0.0) - n0.get("x", 0.0)) * step_u
+    cur_y = n0.get("y", 0.0) + (n1.get("y", 0.0) - n0.get("y", 0.0)) * step_u
 
-    # Оси координат (X = Прогноз, Y = Текущая оценка)
-    draw.line([x0_pix, py1 + 55, x0_pix, py2 - 65], fill=(148, 163, 184, int(140 * holo_alpha)), width=2)
-    draw.line([px1 + 65, y0_pix, px2 - 45, y0_pix], fill=(148, 163, 184, int(140 * holo_alpha)), width=2)
+    hawk_heat = max(0.0, min(1.0, (cur_x / max(x_max, 0.2)) * 0.65 + (cur_y / max(y_max, 0.2)) * 0.35))
+    draw.rectangle((x0_pix, plot_t, plot_r, y0_pix), fill=(239, 68, 68, int(40 + 135 * hawk_heat)))
+    draw.rectangle((plot_l, y0_pix, x0_pix, plot_b), fill=(16, 185, 129, 35))
 
-    draw.text((px1 + 24, py1 + 16), "ФАЗОВАЯ ПЛОСКОСТЬ РИТОРИКИ ЦБ", font=FONT_AXIS, fill=(226, 232, 240, a_line))
-    draw.text((px2 - 55, y0_pix - 24), "ПРОГНОЗ +", font=FONT_SMALL, fill=(252, 165, 165, a_line), anchor="ra")
-    draw.text((x0_pix + 10, py1 + 62), "ТЕКУЩАЯ ОЦЕНКА +", font=FONT_SMALL, fill=(252, 165, 165, a_line))
-    draw.text((px2 - 55, py1 + 62), "ЯСТРЕБ", font=FONT_AXIS, fill=(248, 113, 113, a_line), anchor="ra")
-    draw.text((px1 + 75, py2 - 90), "ГОЛУБЬ", font=FONT_AXIS, fill=(110, 231, 183, a_line))
+    draw.line((x0_pix, plot_t, x0_pix, plot_b), fill=(226, 232, 240, 230), width=3)
+    draw.line((plot_l, y0_pix, plot_r, y0_pix), fill=(226, 232, 240, 230), width=3)
 
-    # Пройденная траектория
-    n_idx = st["node_idx"]
-    pts = [(map_px(nodes[k]["x"]), map_py(nodes[k]["y"])) for k in range(n_idx + 1)]
-    pts.append((map_px(st["x"]), map_py(st["y"])))
-    if len(pts) >= 2:
-        draw.line(pts, fill=(59, 130, 246, int(190 * holo_alpha)), width=3)
-    for pt in pts[:-1]:
-        px_i, py_i = pt
-        draw.ellipse((px_i - 4, py_i - 4, px_i + 4, py_i + 4), fill=(96, 165, 250, int(180 * holo_alpha)))
+    draw.text((x0_pix + 16, plot_t + 10), "↑ ТЕКУЩЕЕ СОСТОЯНИЕ (Жесткие факты)", font=FONT_AXIS_BIG, fill=(252, 165, 165, 255))
+    draw.text((x0_pix + 16, plot_b - 36), "↓ ТЕКУЩЕЕ СОСТОЯНИЕ (Мягкие факты)", font=FONT_AXIS_BIG, fill=(110, 231, 183, 255))
+    draw.text((plot_r - 12, y0_pix - 36), "ПРОГНОЗ (Ястреб) →", font=FONT_AXIS_BIG, fill=(252, 165, 165, 255), anchor="ra")
+    draw.text((plot_l + 12, y0_pix - 36), "← ПРОГНОЗ (Голубь)", font=FONT_AXIS_BIG, fill=(110, 231, 183, 255))
 
-    # Текущая пульсирующая точка
-    cx, cy = pts[-1]
-    dot_rgb = (239, 68, 68) if st.get("x", 0.0) > 0.08 else ((16, 185, 129) if st.get("x", 0.0) < -0.08 else (245, 158, 11))
-    draw.ellipse((cx - 18, cy - 18, cx + 18, cy + 18), fill=(*dot_rgb, int(70 * holo_alpha)))
-    draw.ellipse((cx - 8, cy - 8, cx + 8, cy + 8), fill=(*dot_rgb, a_line), outline=(255, 255, 255, a_line), width=2)
+    if prev_idx >= 1:
+        hist = [(map_px(all_nodes[k].get("x", 0.0)), map_py(all_nodes[k].get("y", 0.0))) for k in range(prev_idx + 1)]
+        draw.line(hist, fill=(100, 116, 139, 170), width=3)
+        for hx, hy in hist:
+            draw.ellipse((hx - 5, hy - 5, hx + 5, hy + 5), fill=(148, 163, 184, 200))
 
-    # --- 2. ПРАВАЯ ВЕРХНЯЯ ПАНЕЛЬ: КРИВАЯ ОФЗ S(t) И f(t) ---
-    cx1, cy1, cx2, cy2 = 945, 115, 1845, 575
-    draw.rounded_rectangle((cx1, cy1, cx2, cy2), radius=14, fill=(13, 18, 28, a_panel), outline=(59, 130, 246, int(100 * holo_alpha)), width=2)
-    draw.text((cx1 + 24, cy1 + 16), "КРИВАЯ ДОХОДНОСТИ ОФЗ S(t) И ФОРВАРД f(t)", font=FONT_AXIS, fill=(226, 232, 240, a_line))
+    p0 = (map_px(n0.get("x", 0.0)), map_py(n0.get("y", 0.0)))
+    p1 = (map_px(cur_x), map_py(cur_y))
+    dot_rgb = (239, 68, 68) if cur_x > 0.05 else (16, 185, 129)
+    draw.line((p0, p1), fill=(*dot_rgb, 255), width=6)
+
+    cx, cy = p1
+    draw.ellipse((cx - 30, cy - 30, cx + 30, cy + 30), fill=(*dot_rgb, 95))
+    draw.ellipse((cx - 12, cy - 12, cx + 12, cy + 12), fill=(*dot_rgb, 255), outline=(255, 255, 255, 255), width=3)
+    draw.text((cx, cy - 42), f"{n1.get('date_str')}   (Прогноз: {cur_x:+.2f} | Состояние: {cur_y:+.2f})", font=FONT_AXIS_BIG, fill=(255, 255, 255, 255), anchor="mm")
+
+    if phrases and phrase_alpha > 0.05:
+        a_p = int(240 * phrase_alpha)
+        fy = plot_t + 65
+        for ph_text, pol in phrases[:2]:
+            col_b = (239, 68, 68, a_p) if pol >= 0 else (16, 185, 129, a_p)
+            draw.rounded_rectangle((plot_l + 18, fy, plot_l + 770, fy + 48), radius=10, fill=(11, 14, 20, int(225 * phrase_alpha)), outline=col_b, width=2)
+            short_ph = ph_text if len(ph_text) <= 58 else ph_text[:55] + "..."
+            draw.text((plot_l + 34, fy + 12), f"«{short_ph}»", font=FONT_SMALL, fill=(248, 250, 252, a_p))
+            fy += 58
+
+    return img
+def render_curve_and_candles(
+    prev_rel: CbrMeetingRelease,
+    cur_rel: CbrMeetingRelease,
+    curve_u: float,
+    candles_slice: list[dict],
+    visible_candles: int,
+) -> Image.Image:
+    img = Image.new("RGBA", (W, H), (11, 14, 20, 255))
+    draw = ImageDraw.Draw(img)
+
+    d_str = cur_rel.meeting_date.isoformat()
+    draw.text((75, 36), f"ПОВОРОТ КРИВОЙ ОФЗ И ЦЕНА ОБЛИГАЦИЙ · {d_str}", font=FONT_TITLE, fill=(248, 250, 252, 255))
+    draw.text((W - 75, 42), f"Ключевая ставка ЦБ: {float(cur_rel.key_rate):.2f}%", font=FONT_SUB, fill=(96, 165, 250, 255), anchor="ra")
+
+    cx1, cy1, cx2, cy2 = 75, 105, 945, H - 75
+    draw.rounded_rectangle((cx1, cy1, cx2, cy2), radius=16, fill=(17, 23, 36, 255), outline=(51, 65, 85, 255), width=2)
+
+    c_prev = prev_rel.curve_t0_json or dict()
+    c_cur = cur_rel.curve_t0_json or dict()
+    tenors = c_cur.get("tenors", list())
+    s_prev = np.array(c_prev.get("spot", c_cur.get("spot", list())), dtype=np.float64)
+    s_cur = np.array(c_cur.get("spot", list()), dtype=np.float64)
+    f_prev = np.array(c_prev.get("forward", c_cur.get("forward", list())), dtype=np.float64)
+    f_cur = np.array(c_cur.get("forward", list()), dtype=np.float64)
+
+    spot = s_prev + (s_cur - s_prev) * curve_u
+    fwd = f_prev + (f_cur - f_prev) * curve_u
+
+    idx_10y = min(len(tenors) - 1, int(np.argmin(np.abs(np.array(tenors) - 10.0)))) if tenors else 0
+    y_3m = float(spot[0]) if len(spot) > 0 else 15.0
+    y_10y = float(spot[idx_10y]) if len(spot) > idx_10y else 16.0
+    spread_bp = round((y_10y - y_3m) * 100.0)
+
+    spread_label = f"Спред 10Y−3M: {spread_bp:+d} б.п. ({'Нормальный' if spread_bp >= 0 else 'Инверсия'})"
+    spread_col = (110, 231, 183, 255) if spread_bp >= 0 else (252, 165, 165, 255)
+    draw.text((cx1 + 28, cy1 + 20), "КРИВАЯ ДОХОДНОСТИ ОФЗ (S(t) и форвард f(t))", font=FONT_AXIS_BIG, fill=(241, 245, 249, 255))
+    draw.text((cx1 + 28, cy1 + 52), spread_label, font=FONT_AXIS_BIG, fill=spread_col)
+
+    plot_l, plot_r = cx1 + 88, cx2 - 35
+    plot_t, plot_b = cy1 + 100, cy2 - 62
 
     def map_cx(t_val: float) -> float:
-        return cx1 + 65 + (t_val / 15.0) * (cx2 - cx1 - 95)
+        return plot_l + (t_val / 15.0) * (plot_r - plot_l)
 
     def map_cy(rate_val: float) -> float:
-        return cy2 - 45 - ((rate_val - 7.5) / 14.5) * (cy2 - cy1 - 95)
+        return plot_b - ((rate_val - 10.0) / 11.5) * (plot_b - plot_t)
 
-    for r_tick in (8, 11, 14, 17, 20):
+    draw.line((plot_l, plot_t, plot_l, plot_b), fill=(203, 213, 225, 210), width=2)
+    draw.line((plot_l, plot_b, plot_r, plot_b), fill=(203, 213, 225, 210), width=2)
+
+    for r_tick in (11, 13, 15, 17, 19, 21):
         gy = map_cy(r_tick)
-        draw.line((cx1 + 65, gy, cx2 - 30, gy), fill=(148, 163, 184, a_grid), width=1)
-        draw.text((cx1 + 56, gy - 8), f"{r_tick}%", font=FONT_SMALL, fill=(148, 163, 184, a_line), anchor="ra")
+        draw.line((plot_l, gy, plot_r, gy), fill=(51, 65, 85, 160), width=1)
+        draw.text((plot_l - 12, gy - 10), f"{r_tick}%", font=FONT_SMALL, fill=(148, 163, 184, 255), anchor="ra")
 
-    spot_pts = [(map_cx(t), map_cy(s)) for t, s in zip(st.get("tenors", list()), st.get("spot", list()))]
-    fwd_pts = [(map_cx(t), map_cy(f)) for t, f in zip(st.get("tenors", list()), st.get("forward", list()))]
-    draw.line(fwd_pts, fill=(245, 158, 11, int(210 * holo_alpha)), width=3)
-    draw.line(spot_pts, fill=(59, 130, 246, a_line), width=5)
+    for t_tick in (1, 3, 5, 10, 15):
+        gx = map_cx(t_tick)
+        draw.text((gx, plot_b + 22), f"{t_tick}Y", font=FONT_AXIS_BIG if t_tick == 10 else FONT_SMALL, fill=(255, 255, 255, 255) if t_tick == 10 else (148, 163, 184, 255), anchor="mm")
 
-    # --- 3. ПРАВАЯ НИЖНЯЯ ПАНЕЛЬ: ИНДЕКС ДОЛГОСРОЧНЫХ ОФЗ RGBI ---
-    rx1, ry1, rx2, ry2 = 945, 605, 1845, 990
-    draw.rounded_rectangle((rx1, ry1, rx2, ry2), radius=14, fill=(13, 18, 28, a_panel), outline=(16, 185, 129, int(100 * holo_alpha)), width=2)
-    draw.text((rx1 + 24, ry1 + 16), f"ИНДЕКС ГОСУДАРСТВЕННЫХ ОБЛИГАЦИЙ RGBI: {st.get('rgbi', 0.0):.1f}", font=FONT_AXIS, fill=(110, 231, 183, a_line))
+    if tenors and len(spot) > 0:
+        spot_pts = [(map_cx(t), map_cy(s)) for t, s in zip(tenors, spot)]
+        fwd_pts = [(map_cx(t), map_cy(f)) for t, f in zip(tenors, fwd)]
+        draw.line(fwd_pts, fill=(245, 158, 11, 230), width=4)
+        draw.line(spot_pts, fill=(59, 130, 246, 255), width=7)
 
-    r_min, r_max = bounds.get("rgbi_min", 95.0), bounds.get("rgbi_max", 130.0)
-    n_total_nodes = max(len(nodes) - 1, 1)
+        x_10 = map_cx(10.0)
+        y_10_pix = map_cy(y_10y)
 
-    def map_rx(idx_f: float) -> float:
-        return rx1 + 65 + (idx_f / n_total_nodes) * (rx2 - rx1 - 95)
+        for yy in range(int(y_10_pix), int(plot_b), 12):
+            draw.line((x_10, yy, x_10, min(int(plot_b), yy + 6)), fill=(250, 204, 21, 235), width=3)
+        for xx in range(int(plot_l), int(x_10), 12):
+            draw.line((xx, y_10_pix, min(int(x_10), xx + 6), y_10_pix), fill=(250, 204, 21, 235), width=3)
 
-    def map_ry(val: float) -> float:
-        return ry2 - 42 - ((val - r_min) / max(r_max - r_min, 1.0)) * (ry2 - ry1 - 90)
+        draw.ellipse((x_10 - 9, y_10_pix - 9, x_10 + 9, y_10_pix + 9), fill=(250, 204, 21, 255), outline=(11, 14, 20, 255), width=2)
+        draw.rounded_rectangle((x_10 + 14, y_10_pix - 22, x_10 + 235, y_10_pix + 22), radius=8, fill=(30, 41, 59, 245), outline=(250, 204, 21, 255), width=2)
+        draw.text((x_10 + 26, y_10_pix - 13), f"10Y: {y_10y:.2f}% год.", font=FONT_BADGE_BIG, fill=(254, 240, 138, 255))
 
-    rgbi_pts = [(map_rx(k), map_ry(nodes[k].get("rgbi", 115.0))) for k in range(n_idx + 1)]
-    rgbi_pts.append((map_rx(n_idx + st.get("alpha_next", 0.0)), map_ry(st.get("rgbi", 115.0))))
-    if len(rgbi_pts) >= 2:
-        draw.line(rgbi_pts, fill=(16, 185, 129, a_line), width=4)
-        lcx, lcy = rgbi_pts[-1]
-        draw.ellipse((lcx - 6, lcy - 6, lcx + 6, lcy + 6), fill=(16, 185, 129, a_line), outline=(255, 255, 255, a_line), width=2)
+    rx1, ry1, rx2, ry2 = 975, 105, W - 75, H - 75
+    draw.rounded_rectangle((rx1, ry1, rx2, ry2), radius=16, fill=(17, 23, 36, 255), outline=(51, 65, 85, 255), width=2)
 
-    return overlay
+    shown = candles_slice[:max(1, min(len(candles_slice), visible_candles))]
+    last_close = shown[-1].get("close", 0.0) if shown else 0.0
+    draw.text((rx1 + 28, ry1 + 20), f"ИНДЕКС ГОСОБЛИГАЦИЙ RGBI: {last_close:.2f} п.", font=FONT_AXIS_BIG, fill=(241, 245, 249, 255))
+    draw.text((rx1 + 28, ry1 + 52), "Свечной график цены длинных ОФЗ", font=FONT_SMALL, fill=(148, 163, 184, 255))
 
+    if candles_slice:
+        lows = [c.get("low", 100.0) for c in candles_slice]
+        highs = [c.get("high", 120.0) for c in candles_slice]
+        p_min = math.floor(min(lows) - 0.5)
+        p_max = math.ceil(max(highs) + 0.5)
+
+        r_l, r_r = rx1 + 88, rx2 - 35
+        r_t, r_b = ry1 + 100, ry2 - 62
+        draw.line((r_l, r_t, r_l, r_b), fill=(203, 213, 225, 210), width=2)
+        draw.line((r_l, r_b, r_r, r_b), fill=(203, 213, 225, 210), width=2)
+
+        def map_ry(price: float) -> float:
+            return r_b - ((price - p_min) / max(p_max - p_min, 0.5)) * (r_b - r_t)
+
+        step_p = max(1.0, round((p_max - p_min) / 5.0))
+        p_tick = p_min
+        while p_tick <= p_max + 1e-6:
+            gy = map_ry(p_tick)
+            draw.line((r_l, gy, r_r, gy), fill=(51, 65, 85, 160), width=1)
+            draw.text((r_l - 12, gy - 10), f"{p_tick:.0f}", font=FONT_SMALL, fill=(148, 163, 184, 255), anchor="ra")
+            p_tick += step_p
+
+        slot_w = (r_r - r_l) / max(len(candles_slice), 1)
+        body_w = max(5.0, slot_w * 0.62)
+
+        for idx_c, c in enumerate(shown):
+            cx_c = r_l + (idx_c + 0.5) * slot_w
+            y_o = map_ry(c.get("open", 0.0))
+            y_c = map_ry(c.get("close", 0.0))
+            y_h = map_ry(c.get("high", 0.0))
+            y_l = map_ry(c.get("low", 0.0))
+
+            is_up = c.get("close", 0.0) >= c.get("open", 0.0)
+            c_rgb = (16, 185, 129, 255) if is_up else (239, 68, 68, 255)
+            draw.line((cx_c, y_h, cx_c, y_l), fill=c_rgb, width=2)
+            top_b, bot_b = min(y_o, y_c), max(y_o, y_c)
+            if bot_b - top_b < 2.0:
+                bot_b = top_b + 2.0
+            draw.rectangle((cx_c - body_w / 2.0, top_b, cx_c + body_w / 2.0, bot_b), fill=c_rgb)
+
+    return img
 
 def render_cinema_video(output_path: Path | None = None) -> Path:
-
     if output_path is None:
         output_path = Path(settings.BASE_DIR) / "media" / "ofz_cinema_timelapse.mp4"
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     releases = list(CbrMeetingRelease.objects.exclude(curve_t0_json=dict()).order_by("meeting_date"))
     if len(releases) < 2:
-        print("Недостаточно данных в CbrMeetingRelease.")
-        return
+        raise RuntimeError("Недостаточно данных в CbrMeetingRelease.")
 
-    print("Загрузка индекса RGBI с ISS MOEX...")
-    first_rel = next(iter(releases))
-    rgbi_map = fetch_rgbi_series(first_rel.meeting_date, releases[-1].meeting_date)
-
-    nodes = list()
-    for r in releases:
-        c0 = r.curve_t0_json
-        if not c0 or not c0.get("spot"):
-            continue
-        d_str = r.meeting_date.isoformat()
-        nodes.append({
-            "date": r.meeting_date,
-            "date_str": d_str,
-            "key_rate": float(r.key_rate),
+    all_nodes = [
+        {
+            "date_str": r.meeting_date.isoformat(),
             "x": float(r.future_outlook_score),
             "y": float(r.current_stance_score),
-            "tenors": c0.get("tenors", list()),
-            "spot": np.array(c0.get("spot", list()), dtype=np.float64),
-            "forward": np.array(c0.get("forward", list()), dtype=np.float64),
-            "rgbi": get_nearest_rgbi(rgbi_map, r.meeting_date),
-            "tokens": prepare_word_tokens(r.raw_text),
-            "is_key": d_str in KEY_DATES,
-        })
-
-    all_x = [n.get("x", 0.0) for n in nodes]
-    all_y = [n.get("y", 0.0) for n in nodes]
-    all_r = [n.get("rgbi", 115.0) for n in nodes]
+        }
+        for r in releases
+    ]
+    all_x = [n.get("x", 0.0) for n in all_nodes]
+    all_y = [n.get("y", 0.0) for n in all_nodes]
     bounds = {
         "x_min": min(-0.25, min(all_x) - 0.06),
         "x_max": max(0.45, max(all_x) + 0.06),
         "y_min": min(-0.25, min(all_y) - 0.06),
         "y_max": max(0.35, max(all_y) + 0.06),
-        "rgbi_min": math.floor(min(all_r) - 2.0),
-        "rgbi_max": math.ceil(max(all_r) + 2.0),
     }
 
+    first_rel = next(iter(releases))
+    all_candles = fetch_rgbi_candles(first_rel.meeting_date - dt.timedelta(days=30), releases[-1].meeting_date + dt.timedelta(days=5))
+    if not all_candles:
+        all_candles = build_fallback_candles(releases)
+
+    date_to_idx = {r.meeting_date.isoformat(): i for i, r in enumerate(releases)}
+    act_indices = [date_to_idx[d] for d in STORY_DATES if d in date_to_idx]
+    if not act_indices:
+        act_indices = [len(releases) - 1]
+
     tmp_dir = Path(tempfile.mkdtemp(prefix="ofz_cinema_"))
-    clips_dir = Path(settings.BASE_DIR) / "media" / "clips"
     frame_counter = 0
 
-    def save_frame(img: Image.Image):
+    def save_frame(im: Image.Image):
         nonlocal frame_counter
-        img.convert("RGB").save(tmp_dir / f"frame_{frame_counter:05d}.png", optimize=False)
+        im.convert("RGB").save(tmp_dir / f"frame_{frame_counter:05d}.png", optimize=False)
         frame_counter += 1
 
     try:
-        for idx in range(len(nodes)):
-            cur = nodes[idx]
+        for f in range(105):
+            a_in = smoothstep(min(1.0, f / 18.0))
+            a_out = smoothstep(min(1.0, (104 - f) / 18.0))
+            save_frame(render_methodology_screen(min(a_in, a_out)))
 
-            # --- ФАЗА А: Если заседание ключевое — эффект скорочтения текста + проявление голограммы ---
-            if cur.get("is_key") and cur.get("tokens"):
-                read_frames = 75
-                for f in range(read_frames):
-                    prog = f / float(read_frames - 1)
-                    holo_a = 0.18 + 0.64 * smoothstep(max(0.0, (prog - 0.35) / 0.65))
+        for act_num, r_idx in enumerate(act_indices):
+            cur_rel = releases[r_idx]
+            prev_rel = releases[max(0, r_idx - 1)]
+            phrases = extract_release_phrases(cur_rel)
 
-                    base = render_text_layer(cur.get("tokens", list()), read_progress=prog)
-                    st = {
-                        "node_idx": idx,
-                        "alpha_next": 0.0,
-                        "x": cur.get("x", 0.0),
-                        "y": cur.get("y", 0.0),
-                        "spot": cur.get("spot"),
-                        "forward": cur.get("forward"),
-                        "tenors": cur.get("tenors"),
-                        "rgbi": cur.get("rgbi", 115.0),
-                    }
-                    holo = render_hologram_charts(st, nodes, bounds, holo_alpha=holo_a)
-                    composed = Image.alpha_composite(base, holo)
+            banner = render_cbr_release_banner(cur_rel)
+            for _ in range(70):
+                save_frame(banner)
 
-                    d_draw = ImageDraw.Draw(composed)
-                    d_draw.text((75, 42), f"ЗАСЕДАНИЕ ЦБ РФ: {cur.get('date_str')}", font=FONT_TITLE, fill=(248, 250, 252, 255))
-                    d_draw.text((1845, 48), f"Ключевая ставка: {cur.get('key_rate', 0.0):.2f}%", font=FONT_SUB, fill=(96, 165, 250, 255), anchor="ra")
-                    save_frame(composed)
+            conf_frames_count = 105
+            live_frames = _extract_mp4_frames(cur_rel.meeting_date.isoformat(), conf_frames_count, tmp_dir)
+            for f in range(conf_frames_count):
+                prog = f / float(conf_frames_count - 1)
+                bg_f = live_frames[f] if f < len(live_frames) else None
+                conf_im = render_conference_with_phrases(cur_rel, phrases, prog, bg_frame_path=bg_f)
+                if f < 12:
+                    conf_im = Image.blend(banner, conf_im, alpha=smoothstep(f / 11.0))
+                save_frame(conf_im)
+            prev_node_idx = max(0, r_idx - 1)
+            for f in range(135):
+                if f < 25:
+                    u = 0.0
+                    ph_a = 0.0
+                elif f < 105:
+                    u = smoothstep((f - 25) / 80.0)
+                    ph_a = smoothstep(min(1.0, (f - 25) / 18.0))
+                else:
+                    u = 1.0
+                    ph_a = max(0.0, 1.0 - (f - 105) / 25.0)
+                save_frame(render_phase_fullscreen(all_nodes, prev_node_idx, r_idx, u, bounds, phrases, ph_a))
 
-                # Врезка фото с пресс-конференции при наличии файла media/clips/YYYY-MM-DD.jpg
-                clip_img_path = clips_dir / f"{cur.get('date_str')}.jpg"
-                if clip_img_path.exists():
-                    press_img = Image.open(clip_img_path).convert("RGBA").resize((W, H))
-                    for c_f in range(36):
-                        fade = math.sin((c_f / 35.0) * math.pi)
-                        blended = Image.blend(composed, press_img, alpha=fade * 0.85)
-                        save_frame(blended)
+            d_cur_str = cur_rel.meeting_date.isoformat()
+            d_start_str = (cur_rel.meeting_date - dt.timedelta(days=55)).isoformat()
+            slice_candles = [c for c in all_candles if d_start_str <= c.get("date", "") <= d_cur_str]
+            if not slice_candles:
+                slice_candles = all_candles[-30:]
 
-            # --- ФАЗА Б: Плавное движение точки по фазовой плоскости и изгиб кривой ---
-            if idx < len(nodes) - 1:
-                nxt = nodes[idx + 1]
-                trans_frames = 28 if (cur.get("is_key") or nxt.get("is_key")) else 14
-                bg_tokens = cur.get("tokens") or nxt.get("tokens") or list()
+            n_c = len(slice_candles)
+            for f in range(135):
+                c_u = smoothstep(min(1.0, f / 65.0))
+                vis_c = max(1, int(round(1 + (n_c - 1) * min(1.0, f / 105.0))))
+                save_frame(render_curve_and_candles(prev_rel, cur_rel, c_u, slice_candles, vis_c))
 
-                for step in range(trans_frames):
-                    u = smoothstep(step / float(trans_frames))
-                    base = render_text_layer(bg_tokens, read_progress=1.0)
-                    st = {
-                        "node_idx": idx,
-                        "alpha_next": u,
-                        "x": cur.get("x", 0.0) + (nxt.get("x", 0.0) - cur.get("x", 0.0)) * u,
-                        "y": cur.get("y", 0.0) + (nxt.get("y", 0.0) - cur.get("y", 0.0)) * u,
-                        "spot": cur.get("spot") + (nxt.get("spot") - cur.get("spot")) * u,
-                        "forward": cur.get("forward") + (nxt.get("forward") - cur.get("forward")) * u,
-                        "tenors": cur.get("tenors"),
-                        "rgbi": cur.get("rgbi", 115.0) + (nxt.get("rgbi", 115.0) - cur.get("rgbi", 115.0)) * u,
-                    }
-                    holo = render_hologram_charts(st, nodes, bounds, holo_alpha=0.84)
-                    composed = Image.alpha_composite(base, holo)
-
-                    d_str = cur.get("date_str") if u < 0.5 else nxt.get("date_str")
-                    kr_val = cur.get("key_rate", 0.0) + (nxt.get("key_rate", 0.0) - cur.get("key_rate", 0.0)) * u
-                    d_draw = ImageDraw.Draw(composed)
-                    d_draw.text((75, 42), f"ДАТА: {d_str}", font=FONT_TITLE, fill=(248, 250, 252, 255))
-                    d_draw.text((1845, 48), f"Ключевая ставка: {kr_val:.2f}%", font=FONT_SUB, fill=(96, 165, 250, 255), anchor="ra")
-                    save_frame(composed)
-
-        # --- ФИНАЛ: Удержание последней точки + затухание в титр ---
-        last = nodes[-1]
-        last_base = render_text_layer(last.get("tokens", list()), read_progress=1.0)
-        last_st = {
-            "node_idx": len(nodes) - 1,
-            "alpha_next": 0.0,
-            "x": last.get("x", 0.0),
-            "y": last.get("y", 0.0),
-            "spot": last.get("spot"),
-            "forward": last.get("forward"),
-            "tenors": last.get("tenors"),
-            "rgbi": last.get("rgbi", 115.0),
-        }
-        last_holo = render_hologram_charts(last_st, nodes, bounds, holo_alpha=0.88)
-        final_composed = Image.alpha_composite(last_base, last_holo)
-        d_draw = ImageDraw.Draw(final_composed)
-        d_draw.text((75, 42), f"ЗАСЕДАНИЕ ЦБ РФ: {last.get('date_str')}", font=FONT_TITLE, fill=(248, 250, 252, 255))
-        d_draw.text((1845, 48), f"Ключевая ставка: {last.get('key_rate', 0.0):.2f}%", font=FONT_SUB, fill=(96, 165, 250, 255), anchor="ra")
-
-        for _ in range(45):
-            save_frame(final_composed)
-
-        black_screen = Image.new("RGBA", (W, H), (11, 14, 20, 255))
-        for t_f in range(110):
-            fade_to_black = smoothstep(min(1.0, t_f / 25.0))
-            frame_img = Image.blend(final_composed, black_screen, alpha=fade_to_black)
-            if t_f > 20:
-                text_alpha = int(255 * smoothstep(min(1.0, (t_f - 20) / 25.0)))
+        last_rel = releases[act_indices[-1]]
+        end_screen = render_curve_and_candles(releases[max(0, act_indices[-1] - 1)], last_rel, 1.0, all_candles[-30:], 30)
+        black_bg = Image.new("RGBA", (W, H), (8, 10, 15, 255))
+        for f in range(105):
+            fade_b = smoothstep(min(1.0, f / 22.0))
+            im_f = Image.blend(end_screen, black_bg, alpha=fade_b)
+            if f > 20:
+                t_a = int(255 * smoothstep(min(1.0, (f - 20) / 22.0)))
                 t_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
                 t_draw = ImageDraw.Draw(t_layer)
-                t_draw.text(
-                    (W // 2, H // 2),
-                    "На рынке всё взаимосвязано.",
-                    font=FONT_FINAL,
-                    fill=(248, 250, 252, text_alpha),
-                    anchor="mm",
-                )
-                frame_img = Image.alpha_composite(frame_img, t_layer)
-            save_frame(frame_img)
+                t_draw.text((W // 2, H // 2), "На рынке всё взаимосвязано.", font=FONT_FINAL, fill=(248, 250, 252, t_a), anchor="mm")
+                im_f = Image.alpha_composite(im_f, t_layer)
+            save_frame(im_f)
 
-        print(f"Сборка {frame_counter} кадров в MP4 через ffmpeg...")
         cmd = (
             "ffmpeg", "-y",
             "-framerate", str(FPS),
@@ -519,17 +633,8 @@ def render_cinema_video(output_path: Path | None = None) -> Path:
             str(output_path),
         )
         subprocess.run(cmd, check=True)
-        print(f"Готово! Видео сохранено: {output_path}")
         return output_path
-
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
-
-
-if __name__ == "__main__":
-    out_file = BASE_DIR / "media" / "ofz_cinema_timelapse.mp4"
-    out_file.parent.mkdir(parents=True, exist_ok=True)
-    render_cinema_video(out_file)
-
-
+    
 
