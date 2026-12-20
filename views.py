@@ -20,7 +20,6 @@ from ofz_desk.models import (
     TradeTransaction,
 )
 from ofz_desk.rhetoric_nlp import (
-    fit_empirical_rhetoric_weights,
     get_sync_status,
     start_cbr_sync_thread,
 )
@@ -222,11 +221,10 @@ class CurveAnalyticsView(LoginRequiredMixin, TemplateView):
 
 
 from ofz_desk.rhetoric_nlp import (
-    get_sync_status,
     recalculate_all_rhetoric,
     score_and_highlight_release,
-    start_cbr_sync_thread,
 )
+
 
 class RecalculateRhetoricApiView(LoginRequiredMixin, View):
     login_url = reverse_lazy("ofz_login")
