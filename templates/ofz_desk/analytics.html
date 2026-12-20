@@ -236,8 +236,8 @@
 
                     <!-- Вертикальная ось X = 0 (нейтральная риторика) -->
                     <line :x1="phaseX(0)" :x2="phaseX(0)" :y1="pPadT" :y2="phaseH - pPadB" stroke="rgba(148, 163, 184, 0.35)" stroke-dasharray="4,4" />
-                    <text :x="phaseX(-2.2)" :y="pPadT + 14" fill="#6ee7b7" font-size="11">← Голубиный прогноз</text>
-                    <text :x="phaseX(0.4)" :y="pPadT + 14" fill="#fca5a5" font-size="11">Ястребиный прогноз →</text>
+                    <text :x="phaseX(0) - 10" :y="pPadT + 14" fill="#6ee7b7" font-size="11">← Голубиный прогноз</text>
+                    <text :x="phaseX(0) + 10" :y="pPadT + 14" fill="#fca5a5" font-size="11">Ястребиный прогноз →</text>
 
                     <!-- Горизонтальная сетка ключевой ставки Y -->
                     <g v-for="ry in phaseYTicks" :key="'py-' + ry">
