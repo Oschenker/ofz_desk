@@ -845,10 +845,10 @@
                     }
                     let maxAbs = 0.25;
                     for (const m of this.meetings) {
-                        const a = Math.abs(m.future_score || 0);
+                        const a = Math.abs(Number(m.future_score) || 0);
                         if (a > maxAbs) maxAbs = a;
                     }
-                    const bound = Math.ceil((maxAbs + 0.05) * 10) / 10;
+                    const bound = Math.min(0.85, Math.ceil((maxAbs + 0.05) * 10) / 10);
                     return { min: -bound, max: bound };
                 },
                 phaseXTicks() {
@@ -1064,11 +1064,17 @@
                     };
                     img.src = svgBase64;
                 },
-                phaseX(future_score) {
-                    const { min, max } = this.phaseXBounds;
-                    const w = this.phaseW - this.pPadL - this.pPadR;
-                    const ratio = (future_score - min) / Math.max(max - min, 1.0);
-                    return this.pPadL + ratio * w;
+                phaseX(score) {
+                    const bounds = this.phaseXBounds || { min: -0.6, max: 0.6 };
+                    const pW = Number(this.phaseW) || 560;
+                    const padL = Number(this.pPadL) || 44;
+                    const padR = Number(this.pPadR) || 20;
+                    const w = pW - padL - padR;
+
+                    const val = Number.isFinite(Number(score)) ? Number(score) : 0;
+                    const clamped = Math.max(bounds.min, Math.min(bounds.max, val));
+                    const ratio = (clamped - bounds.min) / Math.max(bounds.max - bounds.min, 0.2);
+                    return padL + ratio * w;
                 },
                 phaseY(curScore) {
                     const h = this.phaseH - this.pPadT - this.pPadB;
