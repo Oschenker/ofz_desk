@@ -550,22 +550,6 @@
                     </button>
                 </div>
 
-                <div class="meetings-strip">
-                    <button
-                        v-for="(m, idx) in meetings"
-                        :key="m.date"
-                        class="meeting-pill"
-                        :class="{ active: selectedDate === m.date }"
-                        @click="selectMeeting(idx)"
-                    >
-                        <div style="font-size: 12px; font-weight: 600;">[[ m.date ]]</div>
-                        <div style="font-size: 11px; color: var(--muted); margin: 2px 0;">КС [[ m.key_rate ]] ([[ m.decision ]])</div>
-                        <span class="badge" :class="m.score > 0.5 ? 'badge-hawk' : (m.score < 0 ? 'badge-dove' : 'badge-neut')">
-                            Score: [[ m.score > 0 ? '+' + m.score : m.score ]] · [[ m.tag ]]
-                        </span>
-                    </button>
-                </div>
-
                 <div class="card" v-if="activeMeeting" style="margin-top: 18px;">
                     <div class="card-title">
                         <span>
@@ -639,6 +623,55 @@
                             Удалить [[ activeMeeting.date ]]
                         </button>
                     </div>
+                </div>
+
+                <!-- Вертикальный список всех заседаний в базе -->
+                <div style="margin-top: 12px; max-height: 280px; overflow-y: auto; border-radius: 6px; background: var(--bg);">
+                    <table style="width: 100%; border-collapse: collapse; font-size: 12px;">
+                        <thead>
+                            <tr style="color: var(--muted); text-align: left; border-bottom: 1px solid rgba(148, 163, 184, 0.14);">
+                                <th style="padding: 8px 10px;">Дата</th>
+                                <th style="padding: 8px 6px;">Время</th>
+                                <th style="padding: 8px 6px;">КС</th>
+                                <th style="padding: 8px 6px;">Индекс</th>
+                                <th style="padding: 8px 6px;">Текст</th>
+                                <th style="padding: 8px 8px; text-align: right;"></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr
+                                v-for="(m, idx) in meetings"
+                                :key="m.date"
+                                @click="selectMeeting(idx)"
+                                :style="{
+                                    cursor: 'pointer',
+                                    background: m.date === selectedDate ? 'rgba(59, 130, 246, 0.16)' : 'transparent',
+                                    borderBottom: '1px solid rgba(148, 163, 184, 0.08)'
+                                }"
+                            >
+                                <td style="padding: 7px 10px; font-weight: 600;">[[ m.date ]]</td>
+                                <td style="padding: 7px 6px; color: var(--muted);">[[ m.release_time || '13:30' ]]</td>
+                                <td style="padding: 7px 6px;">[[ m.key_rate ]]</td>
+                                <td style="padding: 7px 6px;">
+                                    <span class="badge" :class="m.score > 0.1 ? 'badge-hawk' : (m.score < -0.1 ? 'badge-dove' : 'badge-neut')">
+                                        [[ m.score > 0 ? '+' + m.score : m.score ]]
+                                    </span>
+                                </td>
+                                <td style="padding: 7px 6px;">
+                                    <span v-if="m.has_text" style="color: var(--emerald);">✓</span>
+                                    <span v-else style="color: var(--rose);" title="Текст не скачан — проверьте время релиза">⚠</span>
+                                </td>
+                                <td style="padding: 7px 8px; text-align: right;" @click.stop>
+                                    <button
+                                        type="button"
+                                        @click="deleteMeetingRecord(m.date)"
+                                        title="Удалить заседание"
+                                        style="background: none; border: none; color: #ef4444; cursor: pointer; font-size: 13px; padding: 2px 5px;"
+                                    >✕</button>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
                 </div>
             </div>
         </div>
