@@ -263,7 +263,7 @@
             <!-- ЛЕВОЕ ОКНО: ФАЗОВАЯ ПЛОСКОСТЬ ДКП (РИТОРИКА X vs СТАВКА Y) -->
             <div class="card">
                 <div class="card-title">
-                <span>Фазовый портрет ДКП (Outlook X · Current Stance Y)</span>
+                <span>Фазовый портрет ДКП (Outlook X · Current Stance Y)</span> <br>
                 <span v-if="activeMeeting" class="badge" :class="activeMeeting.future_score > 0.1 ? 'badge-hawk' : (activeMeeting.future_score < -0.1 ? 'badge-dove' : 'badge-neut')">
                     X=[[ activeMeeting.future_score > 0 ? '+' + activeMeeting.future_score : activeMeeting.future_score ]] | Y=[[ activeMeeting.current_score > 0 ? '+' + activeMeeting.current_score : activeMeeting.current_score ]]
                 </span>
