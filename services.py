@@ -43,9 +43,9 @@ def _calc_macro_curve_shift(t_arr: np.ndarray, horizon_days: int) -> tuple[np.nd
     на горизонте horizon_days на основе последнего NLP-индекса риторики ЦБ.
     """
     latest_rel = CbrMeetingRelease.objects.order_by("-meeting_date").first()
-    score = float(latest_rel.rhetoric_score) if latest_rel else 0.0
+    score = float(latest_rel.future_outlook_score) if latest_rel else 0.0
 
-    # Калибровка сдвига на 90 дней на 1.0 балл rhetoric_score:
+    # Калибровка сдвига на 90 дней на 1.0 балл future_outlook_score:
     # 10 б.п. параллельный сдвиг + до 15 б.п. поворот (bear/bull steepening)
     scale_90d = horizon_days / 90.0
     k_parallel = 0.0010  # 10 б.п. в долях
