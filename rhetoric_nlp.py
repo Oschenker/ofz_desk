@@ -29,51 +29,35 @@ def get_sync_status() -> dict:
     with _SYNC_LOCK:
         return dict(_SYNC_STATE)
 
+# Классический финансовый словарь тональности коммуникаций ЦБ (леммы/основы)
+_CBR_HAWKISH_TERMS = (
+    r"ускорил\w*", r"ускоря\w*", r"усилил\w*", r"усилива\w*",
+    r"выросл\w*", r"возрос\w*", r"повышенн\w*", r"высок\w*",
+    r"проинфляционн\w*", r"перегрев\w*", r"дефицит\w*\s+кадр\w*",
+    r"сокращени\w*\s+производственн\w*", r"стимулирующ\w*\s+бюджетн\w*",
+    r"целесообразност\w*\s+повышени\w*", r"возможност\w*\s+повышени\w*",
+    r"продолжительн\w*\s+период\w*\s+поддержани\w*\s+жестк\w*",
+)
 
-# Единый словарь макро-сущностей: (регулярка, метка, базовая полярность: +1 ястреб, -1 голубь, 0 нейтрально, ±2 прямой сигнал)
-_ASPECTS = [
-    (r"инфляционн\w*\s+ожидани\w*", "инфляционные ожидания", 0),
-    (r"проинфляционн\w*\s+риск\w*", "проинфляционные риски", 1),
-    (r"дезинфляционн\w*\s+риск\w*", "дезинфляционные риски", -1),
-    (r"(текущ\w*\s+)?ценов\w*\s+давлени\w*", "ценовое давление", 0),
-    (r"устойчив\w*\s+рост\w*\s+цен\w*", "устойчивый рост цен", 0),
-    (r"бюджетн\w*\s+(политик\w*|импульс\w*|дефицит\w*)", "бюджетная политика", 0),
-    (r"кредитн\w*\s+активност\w*", "кредитная активность", 0),
-    (r"производственн\w*\s+мощност\w*", "производственные мощности", 0),
-    (r"целесообразност\w*\s+повышени\w*", "сигнал: повышение КС", 2),
-    (r"возможност\w*\s+(дальнейшего\s+)?повышени\w*", "сигнал: допуск повышения", 2),
-    (r"целесообразност\w*\s+(дальнейшего\s+)?снижени\w*", "сигнал: снижение КС", -2),
-    (r"пространств\w*\s+для\s+(дальнейшего\s+)?снижени\w*", "сигнал: пространство снижения", -2),
-    (r"продолжительн\w*\s+период\w*\s+поддержани\w*\s+жестк\w*", "сигнал: долгое удержание жестких ДКУ", 1),
-]
-
-# Единый словарь предикатов направления: (регулярка, метка, вектор: +1 рост/усиление, -1 снижение/замедление)
-_PREDICATES = [
-    (r"усилил\w*|усилива\w*", "усиливаются", 1),
-    (r"ускорил\w*|ускоря\w*", "ускоряются", 1),
-    (r"выросл\w*|раст\w*|возрос\w*", "растут", 1),
-    (r"преоблада\w*|смещен\w*", "преобладают", 1),
-    (r"(оста\w*|сохраня\w*)\s+(повышенн\w*|высок\w*|жестк\w*)", "остаются высокими", 1),
-    (r"не\s+снижа\w*", "не снижаются", 1),
-    (r"стимулирующ\w*", "стимулирующий характер", 1),
-    (r"сокращени\w*|выбыти\w*", "сокращение мощностей", 1),
-    (r"замедля\w*|замедлил\w*", "замедляются", -1),
-    (r"снижа\w*|снизил\w*", "снижаются", -1),
-    (r"охлаждени\w*|охлажда\w*", "охлаждаются", -1),
-]
+_CBR_DOVISH_TERMS = (
+    r"замедлил\w*", r"замедля\w*", r"снизил\w*", r"снижа\w*",
+    r"охлаждени\w*", r"охлажда\w*", r"дезинфляционн\w*",
+    r"сдержанн\w*", r"умеренн\w*", r"сбалансированн\w*",
+    r"целесообразност\w*\s+(дальнейшего\s+)?снижени\w*",
+    r"пространств\w*\s+для\s+(дальнейшего\s+)?снижени\w*",
+)
 
 
 def _classify_tag(score: float) -> str:
-    if score >= 1.5:
+    if score >= 0.35:
         return "Жесткий ястреб"
-    if score >= 0.4:
+    if score >= 0.10:
         return "Умеренный ястреб"
-    if score <= -1.5:
+    if score <= -0.35:
         return "Мягкий голубь"
-    if score <= -0.4:
+    if score <= -0.10:
         return "Умеренный голубь"
     return "Нейтральный сигнал"
-
 
 def _extract_clean_body(raw_text: str) -> str:
     """Вырезает содержательный текст пресс-релиза ЦБ, отсекая шапку и подвал сайта."""
@@ -94,93 +78,102 @@ def _extract_clean_body(raw_text: str) -> str:
     return raw_text[start_idx:end_idx]
 
 
+def _classify_sentence_cbr(sent_lower: str) -> tuple[int, list[str]]:
+    """
+    Классифицирует одно предложение по словарю ЦБ с учетом отрицания ('не ') перед термином.
+    Возвращает (+1 для ястребиного, -1 для голубиного, 0 для нейтрального) и список найденных маркеров.
+    """
+    hawk_hits = list()
+    dove_hits = list()
+
+    for pat in _CBR_HAWKISH_TERMS:
+        for m in re.finditer(pat, sent_lower):
+            prefix = sent_lower[max(0, m.start() - 6) : m.start()]
+            if re.search(r"\bне\s+$", prefix):
+                dove_hits.append(f"не {m.group(0)}")
+            else:
+                hawk_hits.append(m.group(0))
+
+    for pat in _CBR_DOVISH_TERMS:
+        for m in re.finditer(pat, sent_lower):
+            prefix = sent_lower[max(0, m.start() - 6) : m.start()]
+            if re.search(r"\bне\s+$", prefix):
+                hawk_hits.append(f"не {m.group(0)}")
+            else:
+                dove_hits.append(m.group(0))
+
+    if len(hawk_hits) > len(dove_hits):
+        return 1, hawk_hits
+    if len(dove_hits) > len(hawk_hits):
+        return -1, dove_hits
+    return 0, list()
+
 def score_and_highlight_release(raw_text: str, rate_delta_bps: int = 0) -> dict:
     """
-    Разбирает релиз ЦБ по связкам [Сущность + Предикат]:
-    - возвращает прозрачный балл жесткости (ястреб > 0, голубь < 0);
-    - формирует HTML текста релиза с подсветкой сработавших предложений.
+    Воспроизводит базовую методику оценки тональности коммуникаций Банка России:
+    Index = (N_hawk - N_dove) / N_total (нормированный индекс в диапазоне [-1.0, +1.0]).
     """
     clean_body = _extract_clean_body(raw_text)
     if not clean_body.strip():
-        base_score = round(max(-3.5, min(3.5, (rate_delta_bps / 100.0) * 0.8)), 2)
+        fallback = round(max(-1.0, min(1.0, rate_delta_bps / 200.0)), 3)
         return {
-            "score": base_score,
-            "tag": _classify_tag(base_score),
+            "score": fallback,
+            "tag": _classify_tag(fallback),
             "signals": list(),
             "highlighted_html": "",
         }
 
     paragraphs = [p.strip() for p in clean_body.split("\n") if len(p.strip()) > 20]
-    total_score = 0.0
+    n_total = 0
+    n_hawk = 0
+    n_dove = 0
     signals = list()
-    seen_keys = set()
     highlighted_paragraphs = list()
 
-    for p_idx, para in enumerate(paragraphs):
-        sec_mult = 1.3 if p_idx < 2 else 0.85
+    for para in paragraphs:
         sentences = re.split(r"(?<=[.!?])\s+", para)
         rendered_sents = list()
 
         for sent in sentences:
-            s_low = sent.lower()
-            sent_weight = 0.0
-            sent_labels = list()
+            s_clean = sent.strip()
+            if len(s_clean) < 15:
+                continue
+            n_total += 1
+            pol, markers = _classify_sentence_cbr(s_clean.lower())
+            safe_sent = html.escape(s_clean)
 
-            for asp_pat, asp_label, asp_pol in _ASPECTS:
-                if not re.search(asp_pat, s_low):
-                    continue
-
-                if abs(asp_pol) == 2:
-                    key = asp_label
-                    if key not in seen_keys:
-                        seen_keys.add(key)
-                        w = round((1.5 if asp_pol > 0 else -1.5) * sec_mult, 2)
-                        sent_weight += w
-                        sent_labels.append(f"{key} ({w:+.2f})")
-                        signals.append({
-                            "sentence": sent,
-                            "section": key,
-                            "weight": w,
-                            "polarity": "hawkish" if w > 0 else "dovish",
-                        })
-                    continue
-
-                for pred_pat, pred_label, pred_dir in _PREDICATES:
-                    if not re.search(pred_pat, s_low):
-                        continue
-                    effective_dir = -pred_dir if asp_pol == -1 else pred_dir
-                    key = f"{asp_label} → {pred_label}"
-                    if key not in seen_keys:
-                        seen_keys.add(key)
-                        w = round(0.75 * effective_dir * sec_mult, 2)
-                        sent_weight += w
-                        sent_labels.append(f"{key} ({w:+.2f})")
-                        signals.append({
-                            "sentence": sent,
-                            "section": key,
-                            "weight": w,
-                            "polarity": "hawkish" if w > 0 else "dovish",
-                        })
-
-            total_score += sent_weight
-            safe_sent = html.escape(sent)
-            if sent_weight > 0.05:
-                badge = f"<span class='hl-tag hl-hawk'>{', '.join(sent_labels)}</span>"
+            if pol == 1:
+                n_hawk += 1
+                badge = f"<span class='hl-tag hl-hawk'>Ястреб: {', '.join(markers[:3])}</span>"
                 rendered_sents.append(f"<mark class='hl-hawk-bg'>{safe_sent} {badge}</mark>")
-            elif sent_weight < -0.05:
-                badge = f"<span class='hl-tag hl-dove'>{', '.join(sent_labels)}</span>"
+                signals.append({
+                    "sentence": s_clean,
+                    "section": f"Маркеры: {', '.join(markers[:3])}",
+                    "weight": 1.0,
+                    "polarity": "hawkish",
+                })
+            elif pol == -1:
+                n_dove += 1
+                badge = f"<span class='hl-tag hl-dove'>Голубь: {', '.join(markers[:3])}</span>"
                 rendered_sents.append(f"<mark class='hl-dove-bg'>{safe_sent} {badge}</mark>")
+                signals.append({
+                    "sentence": s_clean,
+                    "section": f"Маркеры: {', '.join(markers[:3])}",
+                    "weight": -1.0,
+                    "polarity": "dovish",
+                })
             else:
                 rendered_sents.append(safe_sent)
 
-        highlighted_paragraphs.append(f"<p>{' '.join(rendered_sents)}</p>")
+        if rendered_sents:
+            highlighted_paragraphs.append(f"<p>{' '.join(rendered_sents)}</p>")
 
-    total_score += (rate_delta_bps / 100.0) * 0.4
-    final_score = round(max(-4.0, min(4.0, total_score)), 2)
+    # Эталонная формула нормированного баланса тональности ЦБ: (N_hawk - N_dove) / N_total
+    net_index = round((n_hawk - n_dove) / max(n_total, 1), 3)
 
     return {
-        "score": final_score,
-        "tag": _classify_tag(final_score),
+        "score": net_index,
+        "tag": _classify_tag(net_index),
         "signals": signals,
         "highlighted_html": "\n".join(highlighted_paragraphs),
     }
