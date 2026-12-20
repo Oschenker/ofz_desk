@@ -1,12 +1,14 @@
 # Create your views here.
 import threading
 from datetime import date, timedelta
+from pathlib import Path
 
 import numpy as np
+from django.conf import settings
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib.auth.views import LoginView
 from django.core.cache import cache
-from django.http import JsonResponse
+from django.http import FileResponse, JsonResponse
 from django.shortcuts import redirect
 from django.urls import reverse_lazy
 from django.views import View
@@ -19,6 +21,7 @@ from ofz_desk.models import (
     CurveSnapshot,
     TradeTransaction,
 )
+from ofz_desk.render_cinema_timelapse import render_cinema_video
 from ofz_desk.rhetoric_nlp import (
     get_sync_status,
     start_cbr_sync_thread,
@@ -109,6 +112,41 @@ def _serialize_db_releases() -> list[dict]:
             "source_url": r.source_url,
         })
     return result
+
+
+_VIDEO_LOCK = threading.Lock()
+_VIDEO_STATE = {"running": False, "ready": False, "error": ""}
+
+def _video_worker():
+    try:
+        render_cinema_video()
+        with _VIDEO_LOCK:
+            _VIDEO_STATE.update({"ready": True, "error": ""})
+    except Exception as exc:
+        with _VIDEO_LOCK:
+            _VIDEO_STATE.update({"error": str(exc)})
+    finally:
+        with _VIDEO_LOCK:
+            _VIDEO_STATE["running"] = False
+
+class RenderTimelapseVideoApiView(LoginRequiredMixin, View):
+    login_url = reverse_lazy("ofz_login")
+
+    def get(self, request):
+        if request.GET.get("download") == "1":
+            mp4_path = Path(settings.BASE_DIR) / "media" / "ofz_cinema_timelapse.mp4"
+            if mp4_path.exists():
+                return FileResponse(open(mp4_path, "rb"), as_attachment=True, filename="ofz_cinema_timelapse.mp4")
+            return JsonResponse({"error": "Файл еще не сформирован"}, status=404)
+        with _VIDEO_LOCK:
+            return JsonResponse(dict(_VIDEO_STATE))
+
+    def post(self, request):
+        with _VIDEO_LOCK:
+            if not _VIDEO_STATE["running"]:
+                _VIDEO_STATE.update({"running": True, "ready": False, "error": ""})
+                threading.Thread(target=_video_worker, daemon=True).start()
+            return JsonResponse(dict(_VIDEO_STATE))
 
 
 class OfzLoginView(LoginView):

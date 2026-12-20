@@ -253,6 +253,13 @@
                     <span v-else>⚡</span>
                     <span>[[ recalculating ? 'Обучение TF-IDF...' : 'Пересчитать NLP-индекс' ]]</span>
                 </button>
+                <button type="button" class="btn" :disabled="videoState.running" @click="startVideoRender" style="color: #f472b6; border-color: rgba(244, 114, 182, 0.45);">
+                    <svg v-if="videoState.running" class="spin-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                        <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+                    </svg>
+                    <span v-else>🎬</span>
+                    <span>[[ videoState.running ? 'Рендеринг MP4...' : 'Собрать видео MP4' ]]</span>
+                </button>
                 <a href="{% url 'ofz_dashboard' %}">Терминал бота</a>
                 <a href="{% url 'ofz_analytics' %}" class="active">Аналитика КБД и ЦБ</a>
             </div>
@@ -783,6 +790,8 @@
                     formReleaseTime: "13:30",
                     formSourceUrl: "",
                     savingMeeting: false,
+                    videoState: { running: false, ready: false, error: "" },
+                    videoPollId: null,
                 };
             },
             computed: {
@@ -1280,6 +1289,45 @@
                             this.selectedDate = this.meetings.at(-1).date;
                             this.fetchCurveData();
                         }
+                    }
+                },
+                async startVideoRender() {
+                    if (this.videoState.running) return;
+                    this.errorMsg = "";
+                    try {
+                        const resp = await axios.post("{% url 'ofz_render_video_api' %}", null, {
+                            headers: { "X-CSRFToken": this.getCsrfToken() },
+                        });
+                        this.videoState = resp.data;
+                        if (this.videoPollId) clearInterval(this.videoPollId);
+
+                        this.videoPollId = setInterval(async () => {
+                            try {
+                                const stResp = await axios.get("{% url 'ofz_render_video_api' %}");
+                                this.videoState = stResp.data;
+                                if (!stResp.data.running) {
+                                    clearInterval(this.videoPollId);
+                                    this.videoPollId = null;
+                                    if (stResp.data.error) {
+                                        this.errorMsg = "Ошибка рендера видео: " + stResp.data.error;
+                                    } else if (stResp.data.ready) {
+                                        const dlUrl = "{% url 'ofz_render_video_api' %}?download=1";
+                                        const link = document.createElement("a");
+                                        link.href = dlUrl;
+                                        link.download = "ofz_cinema_timelapse.mp4";
+                                        document.body.appendChild(link);
+                                        link.click();
+                                        document.body.removeChild(link);
+                                    }
+                                }
+                            } catch (pollErr) {
+                                clearInterval(this.videoPollId);
+                                this.videoPollId = null;
+                                this.videoState.running = false;
+                            }
+                        }, 2000);
+                    } catch (err) {
+                        this.errorMsg = err.response?.data?.error || "Не удалось запустить рендер видео";
                     }
                 },
             },
