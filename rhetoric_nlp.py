@@ -126,7 +126,7 @@ def score_and_highlight_release(raw_text: str, rate_delta_bps: int = 0) -> dict:
     if not clean_body.strip():
         fallback = round(max(-1.0, min(1.0, rate_delta_bps / 200.0)), 3)
         return {
-            "score": fallback,
+            "future_score": fallback,
             "current_score": fallback,
             "tag": _classify_tag(fallback),
             "signals": list(),
@@ -197,7 +197,7 @@ def score_and_highlight_release(raw_text: str, rate_delta_bps: int = 0) -> dict:
     current_index = round((cur_hawk - cur_dove) / max(cur_total, 1), 3)
 
     return {
-        "score": outlook_index,
+        "future_score": outlook_index,
         "current_score": current_index,
         "tag": _classify_tag(outlook_index),
         "signals": signals,
@@ -209,7 +209,7 @@ def recalculate_all_rhetoric() -> int:
     releases = list(CbrMeetingRelease.objects.all())
     for rel in releases:
         res = score_and_highlight_release(rel.raw_text, rel.rate_delta_bps)
-        rel.future_outlook_score = res.get("score", 0.0)
+        rel.future_outlook_score = res.get("future_score", 0.0)
         rel.current_stance_score = res.get("current_score", 0.0)
         rel.regime_tag = res.get("tag", "")
         rel.matched_signals = res.get("signals", list())
@@ -327,7 +327,8 @@ def upsert_single_cbr_meeting(
         obj.raw_text = found_text
 
     res = score_and_highlight_release(obj.raw_text, obj.rate_delta_bps)
-    obj.future_outlook_score = res.get("score", 0.0)
+    obj.future_outlook_score = res.get("future_score", 0.0)
+    obj.current_stance_score = res.get("current_score", 0.0)
     obj.regime_tag = res.get("tag", "")
     obj.matched_signals = res.get("signals", list())
 
@@ -465,7 +466,7 @@ def _run_sync_background(years_back: int = 3):
                     obj.raw_text = text
 
             res = score_and_highlight_release(obj.raw_text, obj.rate_delta_bps)
-            obj.future_outlook_score = res.get("score", 0.0)
+            obj.future_outlook_score = res.get("future_score", 0.0)
             obj.regime_tag = res.get("tag", "")
             obj.matched_signals = res.get("signals", list())
 
