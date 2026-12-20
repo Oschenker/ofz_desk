@@ -56,6 +56,8 @@
             background: var(--panel);
             border-radius: 8px;
             padding: 18px 20px;
+            min-width: 0;
+            overflow: hidden;
         }
         .card-title {
             font-size: 12px;
@@ -211,7 +213,7 @@
         </div>
 
         <!-- Основной векторный график -->
-        <div style="display: grid; grid-template-columns: 1fr 1.35fr; gap: 18px; margin-bottom: 18px;">
+        <div style="display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); gap: 18px; margin-bottom: 18px;">
             <!-- ЛЕВОЕ ОКНО: ФАЗОВАЯ ПЛОСКОСТЬ ДКП (РИТОРИКА X vs СТАВКА Y) -->
             <div class="card">
                 <div class="card-title">
@@ -564,7 +566,7 @@
                     errorMsg: "",
                     isPlaying: false,
                     timerId: null,
-                    svgW: 1200,
+                    svgW: 760
                     svgH: 440,
                     padL: 52,
                     padR: 24,
