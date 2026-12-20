@@ -270,11 +270,11 @@ def moex_zcyc_spot_and_forward(t: np.ndarray, params_dict: dict) -> tuple[np.nda
     Вычисляет официальную спотовую S(t) и мгновенную форвардную f(t) кривые Мосбиржи
     (в % годовых, эффективная доходность) по 13 параметрам (B0, B1, B2, T1, G1..G9).
     """
-    b0 = float(params_dict["B0"])
-    b1 = float(params_dict["B1"])
-    b2 = float(params_dict["B2"])
-    tau = float(params_dict["T1"])
-    g = np.array([float(params_dict.get(f"G{i}") or 0.0) for i in range(1, 10)], dtype=np.float64)
+    b0 = float(params_dict["b0"])
+    b1 = float(params_dict["b1"])
+    b2 = float(params_dict["b2"])
+    tau = float(params_dict["t1"])
+    g = np.array([float(params_dict.get(f"g{i}") or 0.0) for i in range(1, 10)], dtype=np.float64)
 
     t_safe = np.maximum(np.asarray(t, dtype=np.float64), 1e-4)
     x = t_safe / tau
@@ -326,8 +326,9 @@ def fetch_moex_zcyc_on_date(target_date: date | None = None, max_lookback_days: 
         if not p_rows:
             continue
 
-        p_cols = p_block["columns"]
+        p_cols = [c.lower() for c in p_block["columns"]]
         raw_params = dict(zip(p_cols, p_rows[0]))
+
         actual_date = str(raw_params.get("tradedate") or (d.isoformat() if d else date.today().isoformat()))
         actual_time = str(raw_params.get("tradetime") or "18:50:00")
 
