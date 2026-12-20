@@ -13,6 +13,49 @@ MOEX_ZCYC_B_NODES = np.array([0.6, 0.9, 1.5, 2.2, 3.0, 3.9, 5.0, 6.5, 8.4], dtyp
 MOEX_BASE = "https://iss.moex.com/iss"
 VALID_OFZ_PREFIXES = ("SU262", "262")
 
+def fetch_iss_block(
+    endpoint_path: str,
+    block_name: str,
+    params: dict | None = None,
+    paginate: bool = False,
+) -> tuple[list[str], list[list]]:
+    """
+    Единый универсальный клиент ISS MOEX для всего проекта.
+    Возвращает (список_колонок_в_нижнем_регистре, список_строк_данных).
+    """
+    clean_path = endpoint_path.lstrip("/")
+    url = f"{MOEX_BASE.rstrip('/')}/{clean_path}"
+    query = {"iss.meta": "off"}
+    if params:
+        query.update(params)
+
+    headers = {"User-Agent": "Mozilla/5.0"}
+    ca_verify = getattr(settings, "CA_PATH", True)
+
+    all_rows: list[list] = list()
+    cols: list[str] = list()
+    start = 0
+
+    while True:
+        if paginate:
+            query["start"] = start
+        resp = requests.get(url, params=query, headers=headers, timeout=20, verify=ca_verify)
+        resp.raise_for_status()
+
+        block = resp.json().get(block_name, dict())
+        if not cols:
+            cols = [str(c).lower() for c in block.get("columns", list())]
+        rows = block.get("data", list())
+        if not rows:
+            break
+
+        all_rows.extend(rows)
+        if not paginate or len(rows) < 100:
+            break
+        start += len(rows)
+
+    return cols, all_rows
+
 
 def get_settlement_date(today: date | None = None) -> date:
     d = (today or date.today()) + timedelta(days=1)

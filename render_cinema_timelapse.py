@@ -14,6 +14,8 @@ import numpy as np
 import requests
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+from ofz_desk.curve_math import fetch_iss_block
+
 BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR))
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "myproject.settings")
@@ -61,34 +63,28 @@ def smoothstep(t: float) -> float:
     t = max(0.0, min(1.0, t))
     return t * t * (3.0 - 2.0 * t)
 
+
 def fetch_rgbi_series(date_from: dt.date, date_to: dt.date) -> dict[str, float]:
-    url = "https://" + "https://moex.com"
-    headers = {"User-Agent": "Mozilla/5.0"}
-    ca_verify = getattr(settings, "CA_PATH", True)
-    series: dict[str, float] = dict()
-    start = 0
-    while True:
-        params = {
+    """Загружает историю индекса RGBI через единый клиент ISS MOEX."""
+    cols, rows = fetch_iss_block(
+        endpoint_path="history/engines/stock/markets/index/securities/RGBI.json",
+        block_name="history",
+        params={
             "from": (date_from - dt.timedelta(days=10)).isoformat(),
             "till": (date_to + dt.timedelta(days=5)).isoformat(),
-            "iss.meta": "off",
-            "start": start,
-        }
-        resp = requests.get(url, params=params, headers=headers, timeout=20, verify=ca_verify)
-        resp.raise_for_status()
-        block = resp.json().get("history", dict())
-        cols = [c.lower() for c in block.get("columns", list())]
-        rows = block.get("data", list())
-        if not rows:
-            break
-        i_d, i_c = cols.index("tradedate"), cols.index("close")
-        for r in rows:
-            if r[i_c] is not None:
-                series[str(r[i_d])] = float(r[i_c])
-        if len(rows) < 100:
-            break
-        start += len(rows)
-    return series
+        },
+        paginate=True,
+    )
+    if not rows or "tradedate" not in cols or "close" not in cols:
+        return dict()
+
+    i_d, i_c = cols.index("tradedate"), cols.index("close")
+    return {
+        str(r[i_d]): float(r[i_c])
+        for r in rows
+        if r[i_c] is not None
+    }
+
 
 def get_nearest_rgbi(rgbi_map: dict[str, float], target_date: dt.date) -> float:
     for back in range(10):
