@@ -280,10 +280,11 @@
                     </g>
 
                     <!-- Траектория переходов со стрелками -->
-                    <line
+                    <path
                         v-for="seg in phaseSegments"
                         :key="seg.key"
-                        :x1="seg.x1" :y1="seg.y1" :x2="seg.x2" :y2="seg.y2"
+                        :d="seg.pathD"
+                        fill="none"
                         :stroke="seg.isRecent ? '#3b82f6' : 'rgba(148, 163, 184, 0.38)'"
                         :stroke-width="seg.isRecent ? 2.4 : 1.4"
                         :marker-end="seg.isRecent ? 'url(#arrow-active)' : 'url(#arrow-muted)'"
@@ -320,7 +321,7 @@
                 <div v-if="regressionStats && !regressionStats.error" style="margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(148, 163, 184, 0.15); font-size: 12px;">
                     <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
                         <strong style="color: var(--text);">TF-IDF + Ridge (N=[[ regressionStats.samples ]], слов=[[ regressionStats.vocab_size ]])</strong>
-                        <span style="color: var(--amber); font-weight: 600;">R² = [[ regressionStats.r2 ]] (цель: Δf(3Y))</span>
+                        <span style="color: var(--amber); font-weight: 600;">R² = [[ regressionStats.r2 ]] (цель: ΔS(1Y) − 0.5·ΔСпред)</span>
                     </div>
                     <div v-for="(item, rIdx) in regressionStats.top_phrases" :key="rIdx" style="display: flex; justify-content: space-between; padding: 3px 0; color: var(--muted);">
                         <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 75%;">«[[ item.pattern ]]» (×[[ item.hits ]])</span>
@@ -679,13 +680,22 @@
                     for (let i = 1; i < this.meetings.length; i++) {
                         const prev = this.meetings.at(i - 1);
                         const cur = this.meetings.at(i);
+                        const x1 = this.phaseX(prev.score);
+                        const y1 = this.phaseY(prev.key_rate_num);
+                        const x2 = this.phaseX(cur.score);
+                        const y2 = this.phaseY(cur.key_rate_num);
+
+                        // Сдвигаем контрольную точку дуги перпендикулярно отрезку, чтобы стрелки на одной ставке не сливались
+                        const dx = x2 - x1;
+                        const dy = y2 - y1;
+                        const cx = (x1 + x2) / 2 - dy * 0.14;
+                        const cy = (y1 + y2) / 2 + dx * 0.14;
+                        const pathD = `M ${x1.toFixed(1)} ${y1.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+
                         const isRecent = selIdx >= 0 && i <= selIdx && i >= selIdx - 3;
                         segs.push({
                             key: prev.date + "_" + cur.date,
-                            x1: this.phaseX(prev.score),
-                            y1: this.phaseY(prev.key_rate_num),
-                            x2: this.phaseX(cur.score),
-                            y2: this.phaseY(cur.key_rate_num),
+                            pathD,
                             isRecent,
                         });
                     }
